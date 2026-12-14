@@ -106,7 +106,11 @@ export class StillDoneAgent {
   /** Reacts to the reconciler. Only failures and recoveries reach Jira. */
   async onContractEvent(e: ReconcileEvent): Promise<void> {
     const { contract: c } = e;
+    // Has this contract ever held before the verdict that caused this event?
+    const heldBefore = this.o.contracts.history(c.id, 500).slice(1).some((v) => v.holds);
     if (e.type === 'broke') {
+      // Not true from the start: the approval reply already said "not true yet", so don't reopen.
+      if (!heldBefore) return;
       const fix = await this.fixer.repair(c, e.verdict).catch((err: unknown) => ({ fixed: false, summary: `Repair failed: ${String(err)}` }));
       this.o.outbox.add(c.siteId, {
         kind: 'reopen', issueKey: c.issueKey,
@@ -121,7 +125,9 @@ export class StillDoneAgent {
     if (e.type === 'restored') {
       this.o.outbox.add(c.siteId, {
         kind: 'close', issueKey: c.issueKey,
-        text: [`Still Done: the outcome holds again after ${humanSec(e.brokenForSec)}.`, '', renderEvidence(c, e.verdict)].join('\n'),
+        text: [heldBefore
+          ? `Still Done: the outcome holds again after ${humanSec(e.brokenForSec)}.`
+          : `Still Done: the outcome is true now, so ${c.issueKey} is done, with receipts.`, '', renderEvidence(c, e.verdict)].join('\n'),
       });
     }
   }

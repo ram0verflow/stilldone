@@ -9,7 +9,10 @@ import type { TargetResolver } from '../contract/runners.js';
 const BIN_DIR = fileURLToPath(new URL('../../sandbox/bin', import.meta.url));
 
 export interface SandboxOptions {
+  /** Image the database starts on. Postgres 14 by default, so "upgrade to 16" is real work. */
   image?: string;
+  /** Image the upgrade-db action moves the database to. */
+  upgradeImage?: string;
   /** How long a sandbox lives after it was last ensured. */
   ttlMs?: number;
   memory?: string;
@@ -33,6 +36,7 @@ export const ACTIONS = {
   'take-backup': 'Take a backup now',
   'revoke-app-login': 'Revoke the app user\'s login',
   'restore-app-login': 'Restore the app user\'s login',
+  'upgrade-db': 'Upgrade the database to Postgres 16',
 } as const;
 export type ActionName = keyof typeof ACTIONS;
 
@@ -56,7 +60,8 @@ export class SandboxManager {
 
   constructor(o: SandboxOptions = {}) {
     this.o = {
-      image: 'mirror.gcr.io/library/postgres:16-alpine',
+      image: 'mirror.gcr.io/library/postgres:14-alpine',
+      upgradeImage: 'mirror.gcr.io/library/postgres:16-alpine',
       ttlMs: 6 * 60 * 60 * 1000,
       memory: '512m',
       cpus: '0.5',
@@ -156,17 +161,52 @@ export class SandboxManager {
       case 'take-backup': await d(['exec', `${px}-db`, '/sandbox/bin/backup']); break;
       case 'revoke-app-login': await sql('ALTER ROLE app NOLOGIN'); break;
       case 'restore-app-login': await sql('ALTER ROLE app LOGIN'); break;
+      case 'upgrade-db': await this.upgradeDb(siteId); break;
     }
-    if (action.startsWith('start-')) {
+    if (action.startsWith('start-') || action === 'upgrade-db') {
       const cur = this.cache.get(siteId);
       if (cur) this.cache.set(siteId, { ...cur, dbIp: await this.ip(`${px}-db`), appIp: await this.ip(`${px}-app`) });
     }
     return ACTIONS[action];
   }
 
+  /**
+   * Dump-and-restore upgrade: dump everything from the running server, start the
+   * new version under the same network alias, load the dump, take a fresh backup.
+   * The old container is kept stopped as <prefix>-db-old until the sandbox goes.
+   */
+  private async upgradeDb(siteId: string): Promise<void> {
+    const d = this.o.docker;
+    const px = prefixFor(siteId);
+    const dump = await d(['exec', `${px}-db`, 'pg_dumpall', '-U', 'postgres', '--clean', '--if-exists'], 120_000);
+    await d(['rm', '-f', `${px}-db-old`]).catch(() => {});
+    await d(['stop', '-t', '5', `${px}-db`]);
+    await d(['rename', `${px}-db`, `${px}-db-old`]);
+    await d(['network', 'disconnect', `${px}-net`, `${px}-db-old`]).catch(() => {});
+    await d(['run', '-d', '--name', `${px}-db`, '--network', `${px}-net`, '--network-alias', 'db',
+      '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`,
+      '--memory', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
+      '--security-opt', 'no-new-privileges', '--restart', 'no',
+      '-v', `${BIN_DIR}:/sandbox/bin:ro`, '-e', 'POSTGRES_PASSWORD=sandbox', this.o.upgradeImage]);
+    await this.waitForDb(px);
+    await this.load(`${px}-db`, dump);
+    await d(['exec', `${px}-db`, '/sandbox/bin/backup']);
+  }
+
+  /** Feeds SQL to psql in a container through stdin. */
+  private load(container: string, sqlText: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const p = execFile('docker', ['exec', '-i', container, 'psql', '-U', 'postgres', '-q', '-d', 'postgres'],
+        { timeout: 120_000, maxBuffer: 4 << 20 }, (err, _out, stderr) => {
+          if (err) reject(new Error(`restore failed: ${(stderr || err.message).slice(0, 300)}`)); else resolve();
+        });
+      p.stdin?.end(sqlText);
+    });
+  }
+
   async remove(siteId: string): Promise<void> {
     const px = prefixFor(siteId);
-    await this.o.docker(['rm', '-f', '-v', `${px}-app`, `${px}-db`]).catch(() => {});
+    await this.o.docker(['rm', '-f', '-v', `${px}-app`, `${px}-db`, `${px}-db-old`]).catch(() => {});
     await this.o.docker(['network', 'rm', `${px}-net`]).catch(() => {});
     this.cache.delete(siteId);
   }

@@ -102,7 +102,7 @@ export class ContractStore {
   }
 
   history(contractId: string, limit = 50): Verdict[] {
-    const rows = this.db.prepare('SELECT body FROM verdicts WHERE contract_id = ? ORDER BY at DESC LIMIT ?')
+    const rows = this.db.prepare('SELECT body FROM verdicts WHERE contract_id = ? ORDER BY at DESC, rowid DESC LIMIT ?')
       .all(contractId, limit) as { body: string }[];
     return rows.map((r) => JSON.parse(r.body) as Verdict);
   }

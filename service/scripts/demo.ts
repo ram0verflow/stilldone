@@ -66,6 +66,7 @@ try {
     console.log(say(agent.getTask(draft.id, caller)!));
   }
 
+  await breakIt('upgrade-db');
   await breakIt('delete-backup');
   await breakIt('take-backup');
   await breakIt('revoke-app-login');

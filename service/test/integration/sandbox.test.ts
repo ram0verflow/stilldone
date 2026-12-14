@@ -30,6 +30,11 @@ test('a site sandbox starts healthy, breaks on demand and recovers', { timeout: 
     await m.act(site, 'take-backup');
     assert.equal((await runCheck(restore, tg)).ok, true);
 
+    const version: Check = { id: 'v', title: 'Postgres 16', kind: 'sql', target: 'db', query: "select current_setting('server_version_num')::int / 10000", expect: { op: 'eq', value: 16 } };
+    assert.equal((await runCheck(version, tg)).ok, false, 'starts on 14');
+    await m.act(site, 'upgrade-db');
+    for (const c of [version, health, rows, restore]) assert.equal((await runCheck(c, tg)).ok, true, `after upgrade: ${c.title}`);
+
     await m.act(site, 'drop-orders');
     assert.equal((await runCheck(rows, tg)).ok, false);
 
