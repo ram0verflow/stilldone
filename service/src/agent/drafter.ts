@@ -98,7 +98,9 @@ export function renderDraft(issueKey: string, d: Draft): string {
     ...d.checks.map((c, i) => `${i + 1}. ${c.title}. ${d.why[i] ?? ''}`.trim()),
     '',
     `I'll re-check every ${d.intervalSec >= 3600 ? `${d.intervalSec / 3600} h` : `${d.intervalSec} s`} after Done, and reopen ${issueKey} with evidence if it stops being true.`,
-    'Reply "approve" to start, or tell me what to change.',
+    d.type === 'attested'
+      ? 'Reply "approve" to sign off now, or tell me how this could be checked automatically.'
+      : 'Reply "approve" to start, or tell me what to change.',
   ];
   return lines.join('\n');
 }

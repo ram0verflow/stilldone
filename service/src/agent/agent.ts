@@ -111,7 +111,9 @@ export class StillDoneAgent {
       this.o.outbox.add(c.siteId, {
         kind: 'reopen', issueKey: c.issueKey,
         text: [`Still Done: this outcome stopped being true at ${e.verdict.at}, so I reopened ${c.issueKey}.`,
-          `Outcome: ${c.outcome}`, '', renderEvidence(c, e.verdict), '', fix.summary].join('\n'),
+          `Outcome: ${c.outcome}`, '', renderEvidence(c, e.verdict), '',
+          ...(expiredSignOff(c, e.failing) ? ['The sign-off expired. Assign the work item to Still Done again to confirm it, or tell me how the outcome could be checked automatically so nobody has to sign again.'] : []),
+          fix.summary].join('\n'),
       });
       if (!fix.fixed) return;
       this.o.reconciler.markRepairing(c.id);
@@ -154,7 +156,9 @@ export class StillDoneAgent {
     const now = this.clock().toISOString();
     const contract: Contract = {
       id: randomUUID(), siteId: who.siteId, issueKey: p.issueKey, outcome: draft.outcome, type: draft.type,
-      checks: draft.checks, intervalSec: draft.intervalSec, approvedBy: who.userAccountId, version: 1, createdAt: now,
+      // Approving an attested contract is the sign-off: it holds until it expires.
+      checks: draft.checks.map((c) => (c.kind === 'attestation' && !c.signedAt ? { ...c, signedBy: who.userAccountId, signedAt: now } : c)),
+      intervalSec: draft.intervalSec, approvedBy: who.userAccountId, version: 1, createdAt: now,
     };
     this.o.contracts.save(contract);
     const working = this.save(who, r.task, 'TASK_STATE_WORKING', `Approved. Checking ${p.issueKey} against the sandbox now.`, p.issueKey, contract.id);
@@ -214,4 +218,8 @@ function humanSec(s: number): string {
   if (s < 90) return `${s} seconds`;
   if (s < 5400) return `${Math.round(s / 60)} minutes`;
   return `${Math.round(s / 3600)} hours`;
+}
+
+function expiredSignOff(c: Contract, failing: string[]): boolean {
+  return c.checks.some((x) => x.kind === 'attestation' && failing.includes(x.id));
 }
