@@ -3,14 +3,28 @@ import pg from 'pg';
 import { describe, satisfies } from './expect.js';
 import type { AttestationCheck, Check, Evidence, ExecCheck, HttpCheck, SqlCheck } from './types.js';
 
-/** Where a check's `target` lives. Sandboxes implement this per Jira site. */
+/**
+ * Where a check's `target` lives. Sandboxes implement this per Jira site.
+ * Each method throws TargetUnavailable when the sandbox itself is missing,
+ * which makes the evidence inconclusive instead of a failed outcome.
+ */
 export interface TargetResolver {
   httpBase(target: string): string;
+  /** Must connect as a read-only role: checks never change what they check. */
   pgConfig(target: string): pg.ClientConfig;
   container(target: string): string;
 }
 
+/** The thing to check against doesn't exist right now (no sandbox, Docker down). */
+export class TargetUnavailable extends Error {}
+
 const DEFAULT_TIMEOUT_MS = 10_000;
+/** How much of an HTTP body is read; checks only need the start of it. */
+const MAX_BODY_BYTES = 64 * 1024;
+/** A path inside the target: no scheme, no host, no `//` that would switch host. */
+const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9._~\/-]{0,200}$/;
+/** Docker said the daemon or the container isn't there: not the outcome's fault. */
+const DOCKER_UNAVAILABLE = /Cannot connect to the Docker daemon|No such container|is not running|is paused/i;
 
 export async function runCheck(check: Check, targets: TargetResolver, now = new Date()): Promise<Evidence> {
   const started = performance.now();
@@ -19,18 +33,20 @@ export async function runCheck(check: Check, targets: TargetResolver, now = new 
     const r = await dispatch(check, targets, now);
     return { ...base, ...r, ms: Math.round(performance.now() - started) };
   } catch (err) {
-    return {
+    const e: Evidence = {
       ...base,
       ok: false,
-      observed: 'no answer',
+      observed: err instanceof TargetUnavailable ? 'could not check' : 'no answer',
       expected: expectedText(check),
       error: errorText(err),
       ms: Math.round(performance.now() - started),
     };
+    if (err instanceof TargetUnavailable) e.inconclusive = true;
+    return e;
   }
 }
 
-type Partial = Pick<Evidence, 'ok' | 'observed' | 'expected'> & { error?: string };
+type Partial = Pick<Evidence, 'ok' | 'observed' | 'expected'> & { error?: string; inconclusive?: boolean };
 
 function dispatch(check: Check, t: TargetResolver, now: Date): Promise<Partial> {
   switch (check.kind) {
@@ -57,11 +73,39 @@ function httpExpected(c: HttpCheck): string {
   return parts.join(', ');
 }
 
+/** Joins a target's base URL and a check's path, refusing anything that leaves the target. */
+export function targetUrl(base: string, path: string): string {
+  if (!SAFE_PATH.test(path)) throw new Error(`refused path ${JSON.stringify(path.slice(0, 80))}: must be a plain path like /health`);
+  const b = new URL(base);
+  const url = new URL(`${b.origin}${path}`);
+  if (url.origin !== b.origin) throw new Error('refused path: it points at another host');
+  return url.toString();
+}
+
+/** Reads at most `max` bytes of a response body, then stops the download. */
+async function readCapped(res: Response, max = MAX_BODY_BYTES): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).subarray(0, max).toString('utf8');
+}
+
 async function runHttp(c: HttpCheck, t: TargetResolver): Promise<Partial> {
-  const url = new URL(c.path, t.httpBase(c.target)).toString();
+  const url = targetUrl(t.httpBase(c.target), c.path);
   const t0 = performance.now();
   const res = await fetch(url, { signal: AbortSignal.timeout(c.timeoutMs ?? DEFAULT_TIMEOUT_MS), redirect: 'manual' });
-  const body = await res.text();
+  const body = await readCapped(res);
   const latency = Math.round(performance.now() - t0);
   const statusOk = res.status === (c.expectStatus ?? 200);
   const bodyOk = !c.bodyIncludes || body.includes(c.bodyIncludes);
@@ -82,9 +126,11 @@ async function runSql(c: SqlCheck, t: TargetResolver): Promise<Partial> {
   });
   await client.connect();
   try {
-    // Read-only: a check must never change what it checks.
+    // Read-only three ways: the role can only read, the transaction is READ
+    // ONLY, and the extended protocol runs exactly one statement, so
+    // "select 1; commit; drop table x" is an error, not a way out.
     await client.query('BEGIN READ ONLY');
-    const res = await client.query({ text: c.query, rowMode: 'array' });
+    const res = await client.query({ text: c.query, rowMode: 'array', queryMode: 'extended' } as pg.QueryConfig);
     await client.query('ROLLBACK');
     const first = res.rows[0]?.[0];
     const observed = first === undefined ? 'no rows' : String(first);
@@ -102,16 +148,25 @@ function execExpected(c: ExecCheck): string {
 
 function runExec(c: ExecCheck, t: TargetResolver): Promise<Partial> {
   const timeout = c.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const container = t.container(c.target);
+  // The time limit runs inside the container too, so a hung command is
+  // killed there instead of piling up after the docker client gives up.
+  const secs = String(Math.max(1, Math.ceil(timeout / 1000)));
   return new Promise((resolve) => {
-    execFile('docker', ['exec', t.container(c.target), ...c.cmd], { timeout, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+    execFile('docker', ['exec', container, 'timeout', '-s', 'KILL', secs, ...c.cmd], { timeout: timeout + 5_000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : -1) : 0;
+      if (code !== 0 && DOCKER_UNAVAILABLE.test(stderr)) {
+        resolve({ ok: false, observed: 'could not check', expected: execExpected(c), error: clip(stderr.trim()), inconclusive: true });
+        return;
+      }
       const out = stdout.trim();
       const exitOk = code === (c.expectExit ?? 0);
       const outOk = !c.stdout || satisfies(out, c.stdout);
       const observed = [`exit ${code}`];
       if (c.stdout) observed.push(`output "${clip(out)}"`);
       const r: Partial = { ok: exitOk && outOk, observed: observed.join(', '), expected: execExpected(c) };
-      if (!exitOk && stderr.trim()) r.error = clip(stderr.trim());
+      if (code === 137) r.error = `timed out after ${secs} s`;
+      else if (!exitOk && stderr.trim()) r.error = clip(stderr.trim());
       resolve(r);
     });
   });

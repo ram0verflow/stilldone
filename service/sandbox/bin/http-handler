@@ -12,13 +12,13 @@ respond() {
 }
 case "$path" in
   /health)
-    if out=$(psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null); then
+    if out=$(timeout -s KILL 4 psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null); then
       respond "200 OK" "status: ok orders=$out"
     else
       respond "503 Service Unavailable" "status: down"
     fi ;;
   /orders/count)
-    if out=$(psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null); then
+    if out=$(timeout -s KILL 4 psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null); then
       respond "200 OK" "$out"
     else
       respond "503 Service Unavailable" "database unavailable"

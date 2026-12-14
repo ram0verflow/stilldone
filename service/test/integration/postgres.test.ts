@@ -52,6 +52,16 @@ test('sql: checks are read-only even if the query tries to write', async (ctx) =
   assert.equal(docker('exec', NAME, 'psql', '-U', 'postgres', '-tAc', 'select count(*) from orders'), '250');
 });
 
+test('sql: a multi-statement query cannot escape the read-only transaction (audit M1)', async (ctx) => {
+  if (!dockerOk) return ctx.skip('no docker');
+  for (const query of ['select 1; commit; drop table orders', 'select 1; rollback; delete from orders']) {
+    const e = await runCheck({ id: 'w', title: 'escape', kind: 'sql', target: 'db', query, expect: { op: 'eq', value: 1 } }, t());
+    assert.equal(e.ok, false, query);
+    assert.match(e.error ?? '', /multiple commands|prepared statement/, query);
+  }
+  assert.equal(docker('exec', NAME, 'psql', '-U', 'postgres', '-tAc', 'select count(*) from orders'), '250');
+});
+
 test('sql: a dropped table is a failure with the database error as evidence', async (ctx) => {
   if (!dockerOk) return ctx.skip('no docker');
   const e = await runCheck({ id: 'm', title: 'missing', kind: 'sql', target: 'db', query: 'select count(*) from nope', expect: { op: 'gte', value: 1 } }, t());

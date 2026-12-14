@@ -38,6 +38,7 @@ if command -v runsc >/dev/null && docker run --rm --runtime=runsc mirror.gcr.io/
   RUNTIME=runsc
 fi
 echo "sandbox runtime: ${RUNTIME:-docker default}"
+[ -n "$RUNTIME" ] || echo "note: without gVisor the judges' free-form console stays off" >&2
 
 if ! node -v 2>/dev/null | grep -q '^v2[2-9]'; then
   echo "== node 22"
@@ -51,6 +52,15 @@ if ! command -v caddy >/dev/null; then
   curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt > /etc/apt/sources.list.d/caddy-stable.list
   apt-get update -qq && apt-get install -y -qq caddy >/dev/null
 fi
+
+echo "== host firewall for sandboxes"
+install -m 0755 "$REPO/scripts/sandbox-firewall.sh" /usr/local/sbin/stilldone-sandbox-firewall
+printf '%s\n' '[Unit]' 'Description=Drop traffic from Still Done sandboxes to this host' 'After=network-online.target docker.service' '' \
+  '[Service]' 'Type=oneshot' 'ExecStart=/usr/local/sbin/stilldone-sandbox-firewall' 'RemainAfterExit=yes' '' \
+  '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/stilldone-firewall.service
+systemctl daemon-reload
+systemctl enable -q stilldone-firewall
+systemctl restart stilldone-firewall
 
 echo "== service"
 id stilldone >/dev/null 2>&1 || useradd --system --home "$DATA" --shell /usr/sbin/nologin stilldone

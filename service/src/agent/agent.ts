@@ -1,39 +1,25 @@
-// The Still Done agent as Jira sees it: assigned a work item, it drafts an
-// outcome contract, waits for a person's approval, verifies the outcome
-// against the sandbox, and hands the contract to the reconciler, which keeps
-// it true after Done. Long-lived writes to Jira go through the outbox.
+// The Still Done agent as Jira sees it: assigned a work item, it reads the
+// site's sandbox and drafts an outcome contract, waits for a person's
+// approval, verifies the outcome, and hands the contract to the reconciler,
+// which keeps it true after Done. Jira writes go through the outbox.
 import { randomUUID } from 'node:crypto';
+import { tx } from '../db.js';
 import type { ContractStore } from '../contract/store.js';
 import type { Reconciler, ReconcileEvent } from '../contract/reconciler.js';
-import type { Contract, Verdict } from '../contract/types.js';
+import type { Contract } from '../contract/types.js';
 import type { Outbox } from '../jira/outbox.js';
-import { TaskStore, type TaskRecord } from '../a2a/tasks.js';
+import { TaskStore, type ContextRecord, type TaskRecord } from '../a2a/tasks.js';
 import { dataOf, textOf, type A2AMessage, type A2ATask, type TaskState } from '../a2a/types.js';
-import { renderDraft, type Draft, type Drafter } from './drafter.js';
+import { build, menu, mentions, probes, renderDraft, type Draft, type Drafter, type Probe, type SandboxFacts } from './drafter.js';
 import { renderEvidence } from './evidence.js';
 
-/** Who is asking, taken from the verified Forge token, never from the body. */
+/**
+ * Who is asking, from the verified Forge token, never from the body. Jira's
+ * agent calls may not carry a user, so `principal` is optional.
+ */
 export interface Caller {
   siteId: string;
-  userAccountId: string;
-}
-
-/** Repairs a broken outcome. The Bitbucket PR + Pipelines fixer plugs in here. */
-export interface Fixer {
-  repair(contract: Contract, verdict: Verdict): Promise<{ fixed: boolean; summary: string }>;
-}
-
-/** Until the real fixer exists, a broken outcome is reported to a person. */
-export const reportOnlyFixer: Fixer = {
-  async repair() { return { fixed: false, summary: 'Automatic repair is not set up yet, so a person needs to fix this.' }; },
-};
-
-interface Pending {
-  issueKey: string;
-  summary: string;
-  description?: string;
-  notes: string[];
-  draft?: Draft;
+  principal?: string;
 }
 
 export interface AgentOptions {
@@ -42,21 +28,34 @@ export interface AgentOptions {
   reconciler: Reconciler;
   outbox: Outbox;
   drafter: Drafter;
-  fixer?: Fixer;
+  /** Makes sure the site's sandbox exists (may take a few seconds the first time). */
+  prepare: (siteId: string) => Promise<void>;
+  /** What the site's sandbox has right now. */
+  facts: (siteId: string) => Promise<SandboxFacts>;
+  maxContractsPerSite?: number;
   clock?: () => Date;
 }
 
-const APPROVE = /^\s*(approve[d]?|yes|ok(ay)?|lgtm|go( ahead)?|ship it)\b/i;
-const DECLINE = /^\s*(no|cancel|stop|reject)\b/i;
+/** A draft waiting for approval. */
+export interface Pending {
+  issueKey: string;
+  outcome: string;
+  probes: Probe[];
+  intervalSec: number;
+}
+
+const APPROVE = new Set(['approve', 'approved', 'yes', 'y', 'ok', 'okay', 'lgtm', 'go', 'go ahead', 'ship it', 'sounds good', '👍']);
+const DECLINE = new Set(['no', 'n', 'cancel', 'stop', 'reject', 'decline', 'nevermind', 'never mind']);
+const HELP = 'Reply "approve" to start. To change it: "remove 2", "every 5 min", or say what else to check, e.g. "and table orders" or "not the health endpoint".';
 
 export class StillDoneAgent {
   private inflight = new Set<Promise<unknown>>();
-  private fixer: Fixer;
   private clock: () => Date;
+  private maxContracts: number;
 
   constructor(private o: AgentOptions) {
-    this.fixer = o.fixer ?? reportOnlyFixer;
     this.clock = o.clock ?? (() => new Date());
+    this.maxContracts = o.maxContractsPerSite ?? 25;
   }
 
   /** Waits for background work started by messages. For tests and shutdown. */
@@ -65,149 +64,214 @@ export class StillDoneAgent {
   }
 
   async sendMessage(msg: A2AMessage, caller: Caller): Promise<A2ATask> {
-    const data = dataOf(msg);
-    const user = caller.userAccountId || data?.userAccountId || 'unknown';
-    const who: Caller = { siteId: caller.siteId, userAccountId: user };
-
     if (msg.contextId) {
-      const latest = this.o.tasks.latestInContext(msg.contextId, who.siteId, who.userAccountId);
-      if (latest && TaskStore.isActive(latest.task.status.state)) return this.continueTask(latest, msg, who);
-      if (latest) return this.retry(latest, msg, who);
+      const ctx = this.o.tasks.context(msg.contextId, caller.siteId);
+      if (!ctx || (caller.principal && caller.principal !== ctx.userAccountId)) {
+        // Never mint a new context for a message that names one.
+        return this.save(caller.siteId, { id: randomUUID(), contextId: msg.contextId }, 'TASK_STATE_COMPLETED',
+          "I don't have this conversation any more. Assign the work item to Still Done again to start over.");
+      }
+      const latest = this.o.tasks.latestInContext(ctx.id, caller.siteId);
+      if (latest && TaskStore.isActive(latest.task.status.state)) return this.continueTask(ctx, latest, msg);
+      return this.startDraft(ctx, { id: randomUUID(), contextId: ctx.id });
     }
 
+    const data = dataOf(msg);
     const issue = data?.issue;
+    const user = caller.principal ?? data?.userAccountId ?? 'unknown';
     if (!issue) {
-      const { taskId, contextId } = this.o.tasks.newIds();
-      return this.save(who, { id: taskId, contextId }, 'TASK_STATE_COMPLETED',
+      const ctx = this.o.tasks.newContext({ siteId: caller.siteId, userAccountId: user, createdAt: this.now() });
+      return this.save(caller.siteId, { id: randomUUID(), contextId: ctx.id }, 'TASK_STATE_COMPLETED',
         'Assign me a Jira work item and I will turn it into an outcome contract: checks that prove the work is done, re-run after Done so the work item reopens itself if the outcome stops being true.');
     }
-
-    const { taskId, contextId } = this.o.tasks.newIds();
-    const p: Pending = { issueKey: issue.fields.key, summary: issue.fields.summary ?? issue.fields.key, notes: [] };
-    if (issue.fields.description) p.description = issue.fields.description;
-    if (data?.comment?.body) p.notes.push(data.comment.body);
-    if (data?.automation?.prompt) p.notes.push(data.automation.prompt);
-    return this.draftAndAsk(who, { id: taskId, contextId }, p);
+    const ctx = this.o.tasks.newContext({
+      siteId: caller.siteId, userAccountId: user, issueKey: issue.fields.key, createdAt: this.now(),
+      summary: issue.fields.summary ?? issue.fields.key,
+      ...(issue.fields.description ? { description: issue.fields.description } : {}),
+    });
+    return this.startDraft(ctx, { id: randomUUID(), contextId: ctx.id });
   }
 
   getTask(id: string, caller: Caller): A2ATask | undefined {
-    return this.o.tasks.get(id, caller.siteId)?.task;
+    const r = this.o.tasks.get(id, caller.siteId);
+    if (!r || !this.mayAccess(r, caller)) return undefined;
+    return r.task;
   }
 
   cancelTask(id: string, caller: Caller): A2ATask | 'not_found' | 'not_cancelable' {
     const r = this.o.tasks.get(id, caller.siteId);
-    if (!r) return 'not_found';
+    if (!r || !this.mayAccess(r, caller)) return 'not_found';
     if (!TaskStore.isActive(r.task.status.state)) return 'not_cancelable';
     this.o.tasks.clearPending(r.task.id);
-    return this.save({ siteId: r.siteId, userAccountId: r.userAccountId }, r.task, 'TASK_STATE_CANCELED',
-      'Canceled. Nothing was changed.', r.issueKey, r.contractId);
+    if (r.contractId) this.o.contracts.deactivate(r.contractId);
+    return this.save(r.siteId, r.task, 'TASK_STATE_CANCELED', 'Canceled. Nothing is being tracked for this.', r.issueKey);
   }
 
-  /** Reacts to the reconciler. Only failures and recoveries reach Jira. */
-  async onContractEvent(e: ReconcileEvent): Promise<void> {
-    const { contract: c } = e;
-    // Has this contract ever held before the verdict that caused this event?
-    const heldBefore = this.o.contracts.history(c.id, 500).slice(1).some((v) => v.holds);
-    if (e.type === 'broke') {
-      // Not true from the start: the approval reply already said "not true yet", so don't reopen.
-      if (!heldBefore) return;
-      const fix = await this.fixer.repair(c, e.verdict).catch((err: unknown) => ({ fixed: false, summary: `Repair failed: ${String(err)}` }));
-      this.o.outbox.add(c.siteId, {
-        kind: 'reopen', issueKey: c.issueKey,
-        text: [`Still Done: this outcome stopped being true at ${e.verdict.at}, so I reopened ${c.issueKey}.`,
-          `Outcome: ${c.outcome}`, '', renderEvidence(c, e.verdict), '',
-          ...(expiredSignOff(c, e.failing) ? ['The sign-off expired. Assign the work item to Still Done again to confirm it, or tell me how the outcome could be checked automatically so nobody has to sign again.'] : []),
-          fix.summary].join('\n'),
-      });
-      if (!fix.fixed) return;
-      this.o.reconciler.markRepairing(c.id);
-    }
-    if (e.type === 'restored') {
-      this.o.outbox.add(c.siteId, {
-        kind: 'close', issueKey: c.issueKey,
-        text: [heldBefore
-          ? `Still Done: the outcome holds again after ${humanSec(e.brokenForSec)}.`
-          : `Still Done: the outcome is true now, so ${c.issueKey} is done, with receipts.`, '', renderEvidence(c, e.verdict)].join('\n'),
-      });
+  /**
+   * Turns reconciler events into Jira changes. Runs inside the reconciler's
+   * transaction, so it only writes to the outbox: a state change and the Jira
+   * update it causes are saved together or not at all.
+   */
+  onContractEvent(e: ReconcileEvent): void {
+    const c = e.contract;
+    const evidence = renderEvidence(c, e.verdict);
+    if (e.type === 'became_true') {
+      this.o.outbox.add(c.siteId, c.issueKey, 'close',
+        [`Still Done: the outcome is true now, so ${c.issueKey} is done, with receipts.`, `Outcome: ${c.outcome}`, '', evidence].join('\n'));
+    } else if (e.type === 'broke') {
+      const expired = c.checks.some((x) => x.kind === 'attestation' && e.failing.includes(x.id));
+      this.o.outbox.add(c.siteId, c.issueKey, 'reopen', [
+        `Still Done: this outcome stopped being true at ${e.verdict.at}.`, `Outcome: ${c.outcome}`, '', evidence, '',
+        expired
+          ? 'The sign-off expired. Assign the work item to Still Done again to confirm it, or say how it could be checked automatically.'
+          : 'Automatic repair is not set up, so a person needs to fix this. I will close it again as soon as the outcome holds.',
+      ].join('\n'));
+    } else if (e.type === 'restored') {
+      this.o.outbox.add(c.siteId, c.issueKey, 'close',
+        [`Still Done: the outcome holds again after ${humanSec(e.brokenForSec)}.`, `Outcome: ${c.outcome}`, '', evidence].join('\n'));
     }
   }
 
-  // ---- internals ----
-
-  private async draftAndAsk(who: Caller, ids: { id: string; contextId: string }, p: Pending): Promise<A2ATask> {
-    const input = { siteId: who.siteId, issueKey: p.issueKey, summary: p.summary, notes: p.notes, ...(p.description ? { description: p.description } : {}) };
-    const draft = await this.o.drafter.draft(input);
-    p.draft = draft;
-    this.o.tasks.setPending(ids.id, p);
-    return this.save(who, ids, 'TASK_STATE_INPUT_REQUIRED', renderDraft(p.issueKey, draft), p.issueKey);
+  /** Finishes tasks a restart left mid-flight. Call once at startup. */
+  recover(): void {
+    for (const r of this.o.tasks.inState('TASK_STATE_WORKING')) {
+      const ctx = this.o.tasks.context(r.task.contextId, r.siteId);
+      if (r.contractId) this.track(this.finishVerification(r.siteId, r.task, r.contractId));
+      else if (ctx) this.track(this.draftInBackground(ctx, r.task));
+      else this.save(r.siteId, r.task, 'TASK_STATE_FAILED', 'I was restarted and lost this request. Assign the work item again.', r.issueKey);
+    }
   }
 
-  private async continueTask(r: TaskRecord, msg: A2AMessage, who: Caller): Promise<A2ATask> {
-    const text = textOf(msg).trim();
+  // ---- drafting ----
+
+  private startDraft(ctx: ContextRecord, ids: { id: string; contextId: string }): A2ATask {
+    const task = this.save(ctx.siteId, ids, 'TASK_STATE_WORKING', `Reading ${ctx.issueKey ?? 'the work item'} and this site's sandbox…`, ctx.issueKey);
+    this.track(this.draftInBackground(ctx, task));
+    return task;
+  }
+
+  private async draftInBackground(ctx: ContextRecord, task: { id: string; contextId: string }): Promise<void> {
+    if (!ctx.issueKey) {
+      this.save(ctx.siteId, task, 'TASK_STATE_COMPLETED', 'Assign me a Jira work item to track its outcome.');
+      return;
+    }
+    try {
+      await this.o.prepare(ctx.siteId);
+      const facts = await this.o.facts(ctx.siteId);
+      const input = { siteId: ctx.siteId, issueKey: ctx.issueKey, summary: ctx.summary ?? ctx.issueKey, ...(ctx.description ? { description: ctx.description } : {}) };
+      const draft = await this.o.drafter.draft(input, facts);
+      const pending: Pending = {
+        issueKey: ctx.issueKey, outcome: draft.outcome, intervalSec: draft.intervalSec,
+        probes: draft.checks.map((check, i) => ({ check, why: draft.why[i] ?? '' })),
+      };
+      this.ask(ctx, task, pending, facts);
+    } catch (e) {
+      this.save(ctx.siteId, task, 'TASK_STATE_FAILED', `I couldn't prepare a draft: ${(e as Error).message}`, ctx.issueKey);
+    }
+  }
+
+  /** Shows the draft, or asks what to check when nothing in the work item matched. */
+  private ask(ctx: ContextRecord, task: { id: string; contextId: string }, p: Pending, facts: SandboxFacts, notes: string[] = []): void {
+    this.o.tasks.setPending(task.id, p);
+    if (!p.probes.length) {
+      this.save(ctx.siteId, task, 'TASK_STATE_INPUT_REQUIRED', [
+        ...notes, ...(notes.length ? [''] : []),
+        `I couldn't find anything in ${p.issueKey} that this site's sandbox can check automatically. What should "done" mean? I can check:`,
+        ...menu(facts),
+      ].join('\n'), p.issueKey);
+      return;
+    }
+    this.save(ctx.siteId, task, 'TASK_STATE_INPUT_REQUIRED', renderDraft(p.issueKey, toDraft(p), notes), p.issueKey);
+  }
+
+  private async continueTask(ctx: ContextRecord, r: TaskRecord, msg: A2AMessage): Promise<A2ATask> {
     const p = this.o.tasks.getPending<Pending>(r.task.id);
-    if (r.task.status.state !== 'TASK_STATE_INPUT_REQUIRED' || !p || !p.draft) {
-      return this.save(who, r.task, r.task.status.state, `${r.task.status.message.parts.map((x) => ('text' in x ? x.text : '')).join('')}`, r.issueKey, r.contractId);
+    if (r.task.status.state !== 'TASK_STATE_INPUT_REQUIRED' || !p) {
+      // Still drafting or verifying: tell them where things are.
+      return r.task;
     }
-    if (DECLINE.test(text)) {
+    const text = textOf(msg).trim();
+    const word = text.toLowerCase().replace(/[\s.!]+$/, '');
+    if (DECLINE.has(word)) {
       this.o.tasks.clearPending(r.task.id);
-      return this.save(who, r.task, 'TASK_STATE_REJECTED', `Understood. I won't track an outcome for ${p.issueKey}.`, p.issueKey);
+      return this.save(ctx.siteId, r.task, 'TASK_STATE_REJECTED', `Understood. I won't track an outcome for ${p.issueKey}.`, p.issueKey);
     }
-    if (!APPROVE.test(text)) {
-      p.notes.push(text);
-      return this.draftAndAsk(who, r.task, p);
+    if (APPROVE.has(word)) {
+      if (!p.probes.length) return this.save(ctx.siteId, r.task, 'TASK_STATE_INPUT_REQUIRED', `There is nothing to approve yet. ${HELP}`, p.issueKey);
+      return this.approve(ctx, r.task, p);
     }
+    const facts = await this.o.facts(ctx.siteId);
+    const edit = applyEdit(p, text, facts);
+    this.ask(ctx, r.task, edit.pending, facts, [edit.note]);
+    return this.o.tasks.get(r.task.id, ctx.siteId)!.task;
+  }
 
-    this.o.tasks.clearPending(r.task.id);
-    const draft = p.draft;
-    const now = this.clock().toISOString();
+  // ---- approval and verification ----
+
+  private approve(ctx: ContextRecord, task: A2ATask, p: Pending): A2ATask {
+    if (this.o.contracts.countActive(ctx.siteId) >= this.maxContracts) {
+      return this.save(ctx.siteId, task, 'TASK_STATE_INPUT_REQUIRED',
+        `This site already tracks ${this.maxContracts} outcomes, the most it can. Remove Still Done from another work item first, then reply "approve".`, p.issueKey);
+    }
+    const now = this.now();
+    const draft = toDraft(p);
     const contract: Contract = {
-      id: randomUUID(), siteId: who.siteId, issueKey: p.issueKey, outcome: draft.outcome, type: draft.type,
+      id: randomUUID(), siteId: ctx.siteId, issueKey: p.issueKey, outcome: draft.outcome, type: draft.type,
       // Approving an attested contract is the sign-off: it holds until it expires.
-      checks: draft.checks.map((c) => (c.kind === 'attestation' && !c.signedAt ? { ...c, signedBy: who.userAccountId, signedAt: now } : c)),
-      intervalSec: draft.intervalSec, approvedBy: who.userAccountId, version: 1, createdAt: now,
+      checks: draft.checks.map((c) => (c.kind === 'attestation' && !c.signedAt ? { ...c, signedBy: ctx.userAccountId, signedAt: now } : c)),
+      intervalSec: draft.intervalSec, approvedBy: ctx.userAccountId, version: 1, createdAt: now,
     };
-    this.o.contracts.save(contract);
-    const working = this.save(who, r.task, 'TASK_STATE_WORKING', `Approved. Checking ${p.issueKey} against the sandbox now.`, p.issueKey, contract.id);
-    this.track(this.verifyAfterApproval(who, working, contract));
+    const working = tx(this.o.contracts.db, () => {
+      this.o.contracts.save(contract);
+      // One outcome per work item: a new approval replaces the old contract.
+      this.o.contracts.supersede(contract);
+      this.o.tasks.clearPending(task.id);
+      return this.save(ctx.siteId, task, 'TASK_STATE_WORKING', `Approved. Checking ${p.issueKey} now.`, p.issueKey, contract.id);
+    });
+    this.track(this.finishVerification(ctx.siteId, working, contract.id));
     return working;
   }
 
-  private async verifyAfterApproval(who: Caller, task: A2ATask, contract: Contract): Promise<void> {
+  private async finishVerification(siteId: string, task: { id: string; contextId: string }, contractId: string): Promise<void> {
+    const contract = this.o.contracts.get(contractId);
+    if (!contract) return;
     try {
-      const status = await this.o.reconciler.check(contract);
-      const v = this.o.contracts.history(contract.id, 1)[0];
+      const status = await this.o.reconciler.check(contractId);
+      // A cancel may have landed while the checks ran.
+      const now = this.o.tasks.get(task.id, siteId);
+      if (!now || now.task.status.state !== 'TASK_STATE_WORKING') return;
+      const v = this.o.contracts.history(contractId, 1)[0];
       const evidence = v ? renderEvidence(contract, v) : '';
-      if (status.state === 'holding') {
-        this.save(who, task, 'TASK_STATE_COMPLETED',
-          [`Done, with receipts. ${contract.issueKey} is ${contract.type}:`, evidence, '',
-            `I'll keep checking and reopen ${contract.issueKey} if this stops being true.`].join('\n'), contract.issueKey, contract.id);
-        return;
-      }
-      this.save(who, task, 'TASK_STATE_COMPLETED',
-        [`Not true yet. ${contract.issueKey} does not hold right now:`, evidence, '',
-          `I'm watching it and will close ${contract.issueKey} with evidence once it holds.`].join('\n'), contract.issueKey, contract.id);
+      let text: string;
+      if (!status) text = `${contract.issueKey} is no longer tracked.`;
+      else if (status.inconclusive) text = `I couldn't check ${contract.issueKey} right now (${v?.evidence[0]?.error ?? 'the sandbox is unavailable'}). I'll keep trying and update the work item.`;
+      else if (status.state === 'holding') text = [`Done, with receipts. ${contract.issueKey} is ${contract.type}:`, evidence, '', `I'll keep checking and reopen ${contract.issueKey} if this stops being true.`].join('\n');
+      else text = [`Not true yet. ${contract.issueKey} does not hold right now:`, evidence, '', `I'm watching it and will move ${contract.issueKey} to done, with evidence, once it holds.`].join('\n');
+      this.save(siteId, task, 'TASK_STATE_COMPLETED', text, contract.issueKey, contractId);
     } catch (err) {
-      this.save(who, task, 'TASK_STATE_FAILED', `I couldn't run the checks: ${String(err)}`, contract.issueKey, contract.id);
+      this.save(siteId, task, 'TASK_STATE_FAILED', `I couldn't run the checks: ${String(err)}`, contract.issueKey, contractId);
     }
   }
 
-  private retry(r: TaskRecord, msg: A2AMessage, who: Caller): Promise<A2ATask> {
-    // A terminal task is never reused: a retry gets a new task in the same context.
-    const ids = { id: randomUUID(), contextId: r.task.contextId };
-    if (!r.issueKey) {
-      return Promise.resolve(this.save(who, ids, 'TASK_STATE_COMPLETED', 'Assign me a Jira work item to track its outcome.'));
-    }
-    const p: Pending = { issueKey: r.issueKey, summary: r.issueKey, notes: [textOf(msg)] };
-    return this.draftAndAsk(who, ids, p);
+  // ---- helpers ----
+
+  private mayAccess(r: TaskRecord, caller: Caller): boolean {
+    if (!caller.principal) return true;
+    const ctx = this.o.tasks.context(r.task.contextId, r.siteId);
+    return !ctx || ctx.userAccountId === caller.principal;
   }
 
-  private save(who: Caller, ids: { id: string; contextId: string }, state: TaskState, text: string, issueKey?: string, contractId?: string): A2ATask {
-    const now = this.clock().toISOString();
+  private now(): string {
+    return this.clock().toISOString();
+  }
+
+  private save(siteId: string, ids: { id: string; contextId: string }, state: TaskState, text: string, issueKey?: string, contractId?: string): A2ATask {
+    const now = this.now();
     const task: A2ATask = {
       id: ids.id, contextId: ids.contextId,
       status: { state, timestamp: now, message: { role: 'ROLE_AGENT', parts: [{ text }], messageId: randomUUID(), taskId: ids.id, contextId: ids.contextId } },
     };
-    const rec: TaskRecord = { task, siteId: who.siteId, userAccountId: who.userAccountId, updatedAt: now };
+    const rec: TaskRecord = { task, siteId, updatedAt: now };
     if (issueKey) rec.issueKey = issueKey;
     if (contractId) rec.contractId = contractId;
     this.o.tasks.put(rec);
@@ -220,12 +284,50 @@ export class StillDoneAgent {
   }
 }
 
+function toDraft(p: Pending): Draft {
+  return build(p.outcome, p.probes, p.intervalSec);
+}
+
+/**
+ * Applies one reply to a draft: "remove 2", "every 5 min", "sign off", or a
+ * description of what else to (not) check. Returns the new draft and a note
+ * saying what changed, or that nothing did.
+ */
+export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pending: Pending; note: string } {
+  const t = text.trim();
+  const remove = /^(?:remove|drop|delete)\s+((?:#?\d+\s*(?:,|and)?\s*)+)$/i.exec(t);
+  if (remove) {
+    const idx = new Set([...remove[1]!.matchAll(/\d+/g)].map((m) => Number(m[0]) - 1));
+    const kept = p.probes.filter((_, i) => !idx.has(i));
+    if (kept.length === p.probes.length) return { pending: p, note: `There is no check ${[...idx].map((i) => i + 1).join(', ')}.` };
+    return { pending: { ...p, probes: kept }, note: `Removed ${p.probes.length - kept.length} check(s).` };
+  }
+  const every = /^(?:check\s+)?(?:every|interval)\s+(\d+)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)$/i.exec(t);
+  if (every) {
+    const n = Number(every[1]);
+    const unit = every[2]!.toLowerCase()[0];
+    const sec = Math.min(Math.max(unit === 'h' ? n * 3600 : unit === 'm' ? n * 60 : n, 30), 86_400);
+    return { pending: { ...p, intervalSec: sec }, note: `I'll check every ${sec >= 3600 ? `${sec / 3600} h` : sec >= 60 ? `${sec / 60} min` : `${sec} s`}.` };
+  }
+  if (/^(?:sign[\s-]?off|attest(?:ed)?|a person (?:signs off|confirms))$/i.test(t)) {
+    return { pending: { ...p, probes: [probes.signOff()] }, note: 'A person signs off on this one; the sign-off expires after 30 days.' };
+  }
+  const m = mentions(t, facts);
+  let next = p.probes.filter((x) => !m.unwanted.includes(x.check.id));
+  const removed = p.probes.length - next.length;
+  const added = m.wanted.filter((w) => !next.some((x) => x.check.id === w.check.id));
+  next = [...next.filter((x) => x.check.kind !== 'attestation' || !added.length), ...added];
+  if (!removed && !added.length) {
+    return { pending: p, note: `I didn't understand that as a change. ${HELP}` };
+  }
+  const parts = [];
+  if (added.length) parts.push(`added ${added.map((a) => `"${a.check.title}"`).join(', ')}`);
+  if (removed) parts.push(`removed ${removed} check(s)`);
+  return { pending: { ...p, probes: next }, note: `Changed: ${parts.join('; ')}.` };
+}
+
 function humanSec(s: number): string {
   if (s < 90) return `${s} seconds`;
   if (s < 5400) return `${Math.round(s / 60)} minutes`;
   return `${Math.round(s / 3600)} hours`;
-}
-
-function expiredSignOff(c: Contract, failing: string[]): boolean {
-  return c.checks.some((x) => x.kind === 'attestation' && failing.includes(x.id));
 }

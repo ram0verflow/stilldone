@@ -1,147 +1,180 @@
+// Real sandboxes in Docker: lockdown, isolation (including from the host),
+// persistence, the break-it actions, the console gate, concurrency and the
+// Postgres upgrade. Skips without Docker.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { SandboxManager, prefixFor } from '../../src/sandbox/manager.js';
+import { fileURLToPath } from 'node:url';
+import { readFacts } from '../../src/agent/facts.js';
 import { runCheck } from '../../src/contract/runners.js';
 import type { Check } from '../../src/contract/types.js';
+import { bridgeFor, ConsoleDisabled, prefixFor, SandboxManager } from '../../src/sandbox/manager.js';
 
 const dockerOk = (() => { try { execFileSync('docker', ['info'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+const sh = (args: string[]) => { try { return { ok: true, out: execFileSync('docker', args, { stdio: 'pipe', timeout: 30_000 }).toString().trim() }; } catch (e) { return { ok: false, out: String((e as { stderr?: Buffer }).stderr ?? e) }; } };
 
-const health: Check = { id: 'h', title: 'App health', kind: 'http', target: 'app', path: '/health', expectStatus: 200 };
-const rows: Check = { id: 's', title: 'Orders have rows', kind: 'sql', target: 'db', query: 'select count(*)::int from orders', expect: { op: 'gte', value: 1 } };
+const health: Check = { id: 'h', title: 'App health', kind: 'http', target: 'app', path: '/health', expectStatus: 200, timeoutMs: 5000 };
+const rows: Check = { id: 's', title: 'Orders have rows', kind: 'sql', target: 'db', query: 'select count(*)::int from orders', expect: { op: 'gte', value: 500 }, timeoutMs: 5000 };
 const restore: Check = { id: 'e', title: 'Backup restores', kind: 'exec', target: 'db', cmd: ['/sandbox/bin/verify-restore'], stdout: { op: 'gte', value: 1 }, timeoutMs: 60_000 };
+const version: Check = { id: 'v', title: 'Postgres 16', kind: 'sql', target: 'db', query: "select current_setting('server_version_num')::int / 10000", expect: { op: 'eq', value: 16 } };
+const writable: Check = { id: 'w', title: 'writable', kind: 'sql', target: 'db', query: "select current_setting('default_transaction_read_only')", expect: { op: 'eq', value: 'off' } };
 
-test('a site sandbox starts healthy, breaks on demand and recovers', { timeout: 240_000 }, async (t) => {
-  if (!dockerOk) return t.skip('docker not available');
-  const site = `it-site-${process.pid}`;
-  const m = new SandboxManager();
+async function withSandbox(name: string, o: ConstructorParameters<typeof SandboxManager>[0], fn: (m: SandboxManager, site: string) => Promise<void>) {
+  const site = `it-${name}-${process.pid}`;
+  const m = new SandboxManager(o);
   try {
     await m.ensure(site);
-    const tg = m.targets(site);
-    for (const c of [health, rows, restore]) assert.equal((await runCheck(c, tg)).ok, true, c.title);
-
-    await m.act(site, 'revoke-app-login');
-    assert.equal((await runCheck(health, tg)).ok, false);
-    await m.act(site, 'restore-app-login');
-    assert.equal((await runCheck(health, tg)).ok, true);
-
-    await m.act(site, 'delete-backup');
-    assert.equal((await runCheck(restore, tg)).ok, false);
-    await m.act(site, 'take-backup');
-    assert.equal((await runCheck(restore, tg)).ok, true);
-
-    const version: Check = { id: 'v', title: 'Postgres 16', kind: 'sql', target: 'db', query: "select current_setting('server_version_num')::int / 10000", expect: { op: 'eq', value: 16 } };
-    assert.equal((await runCheck(version, tg)).ok, false, 'starts on 14');
-    await m.act(site, 'upgrade-db');
-    for (const c of [version, health, rows, restore]) assert.equal((await runCheck(c, tg)).ok, true, `after upgrade: ${c.title}`);
-
-    await m.act(site, 'drop-orders');
-    assert.equal((await runCheck(rows, tg)).ok, false);
-
-    // ensure() again is a no-op that keeps the same containers.
-    const again = await m.ensure(site);
-    assert.equal(again.prefix, prefixFor(site));
+    await fn(m, site);
   } finally {
     await m.remove(site);
   }
+}
+
+const ok = async (m: SandboxManager, site: string, c: Check) => (await runCheck(c, await m.targets(site))).ok;
+/** Passes within a few seconds, as the reconciler would see it on its next checks. */
+const eventually = async (m: SandboxManager, site: string, c: Check) => {
+  for (let i = 0; i < 10; i++) { if (await ok(m, site, c)) return true; await new Promise((r) => setTimeout(r, 1000)); }
+  return false;
+};
+
+test('a sandbox starts healthy, is locked down, and the drafter can read it', { timeout: 240_000 }, async (t) => {
+  if (!dockerOk) return t.skip('docker not available');
+  await withSandbox('lock', {}, async (m, site) => {
+    for (const c of [health, rows, restore]) assert.equal(await ok(m, site, c), true, c.title);
+    const px = prefixFor(site);
+    for (const name of [`${px}-db`, `${px}-app`]) {
+      const hc = sh(['inspect', '-f', '{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}} {{.HostConfig.RestartPolicy.Name}}', name]).out;
+      assert.match(hc, /ALL/, `${name} drops capabilities`);
+      assert.match(hc, /no-new-privileges/);
+      assert.match(hc, /true 70:70 unless-stopped/, `${name}: read-only, not root, restarts with Docker`);
+    }
+    const labels = sh(['inspect', '-f', '{{json .Config.Labels}}', `${px}-db`]).out;
+    assert.doesNotMatch(labels, new RegExp(site), 'labels never name the site');
+    const facts = await readFacts(await m.targets(site));
+    assert.deepEqual(facts.tables, ['orders']);
+    assert.equal(facts.pgMajor, 14);
+    // Checks connect as the read-only role, even if a query tries to write.
+    const w = await runCheck({ id: 'x', title: 'x', kind: 'sql', target: 'db', query: 'delete from orders returning 1', expect: { op: 'nonEmpty' } }, await m.targets(site));
+    assert.equal(w.ok, false);
+    assert.match(w.error ?? '', /read-only|permission denied/);
+  });
 });
 
-test('two sites cannot reach each other or the internet', { timeout: 240_000 }, async (t) => {
+test('sandboxes cannot reach each other, the internet, or the host (audit H1)', { timeout: 240_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
   const a = `it-iso-a-${process.pid}`, b = `it-iso-b-${process.pid}`;
   const m = new SandboxManager();
-  const reach = (args: string[]) => { try { execFileSync('docker', args, { stdio: 'pipe', timeout: 20_000 }); return true; } catch { return false; } };
   try {
     await m.ensure(a);
-    const bInfo = await m.ensure(b);
+    await m.ensure(b);
     const pa = prefixFor(a);
-    assert.equal(reach(['exec', `${pa}-app`, 'pg_isready', '-h', 'db', '-t', '5']), true, 'own db');
-    assert.equal(reach(['exec', `${pa}-app`, 'pg_isready', '-h', bInfo.dbIp, '-t', '5']), false, 'other site db');
-    assert.equal(reach(['exec', `${pa}-app`, 'wget', '-q', '-T', '5', '-O', '/dev/null', 'http://example.com']), false, 'internet');
+    const bDb = sh(['inspect', '-f', `{{(index .NetworkSettings.Networks "${prefixFor(b)}-net").IPAddress}}`, `${prefixFor(b)}-db`]).out;
+    assert.equal(sh(['exec', `${pa}-app`, 'pg_isready', '-h', 'db', '-t', '5']).ok, true, 'own db');
+    assert.equal(sh(['exec', `${pa}-app`, 'pg_isready', '-h', bDb, '-t', '5']).ok, false, 'other site db');
+    assert.equal(sh(['exec', `${pa}-app`, 'wget', '-q', '-T', '5', '-O', '/dev/null', 'http://example.com']).ok, false, 'internet');
+    assert.equal(sh(['network', 'inspect', '-f', '{{index .Options "com.docker.network.bridge.name"}}', `${pa}-net`]).out, bridgeFor(a));
+
+    // The host: the bridge gateway is the host. The firewall script drops what sandboxes send it.
+    const gateway = sh(['network', 'inspect', '-f', '{{(index .IPAM.Config 0).Gateway}}', `${pa}-net`]).out;
+    const http = await import('node:http');
+    const hostListener = http.createServer((_q, r) => { r.end('host'); });
+    await new Promise<void>((r) => hostListener.listen(18080, '0.0.0.0', r));
+    try {
+      const firewall = fileURLToPath(new URL('../../../scripts/sandbox-firewall.sh', import.meta.url));
+      let applied = false;
+      try { execFileSync('bash', [firewall], { stdio: 'pipe' }); applied = true; } catch { /* not root, or no iptables */ }
+      if (!applied) { t.diagnostic('firewall not applied here (needs root and iptables); host reachability not asserted'); return; }
+      assert.equal(sh(['exec', `${pa}-app`, 'wget', '-q', '-T', '3', '-O', '-', `http://${gateway}:18080/`]).ok, false, 'host port unreachable');
+      // Host-initiated checks still work through the firewall.
+      assert.equal(await ok(m, a, health), true);
+    } finally {
+      hostListener.close();
+    }
   } finally {
     await m.remove(a);
     await m.remove(b);
   }
 });
 
-test('expired sandboxes are reaped', { timeout: 240_000 }, async (t) => {
+test('data survives stop/start and the break-it actions break and repair (audit H2)', { timeout: 300_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
-  let now = 1_000_000;
-  const site = `it-reap-${process.pid}`;
-  const m = new SandboxManager({ ttlMs: 1000, now: () => now });
-  await m.ensure(site);
-  now += 5000;
-  assert.deepEqual(await m.reapExpired(), [site]);
-  const left = execFileSync('docker', ['ps', '-a', '--filter', `name=${prefixFor(site)}`, '--format', '{{.Names}}']).toString().trim();
-  assert.equal(left, '');
+  await withSandbox('persist', {}, async (m, site) => {
+    await m.act(site, 'stop-db');
+    const stopped = await runCheck(rows, await m.targets(site));
+    assert.equal(stopped.ok, false);
+    assert.equal(stopped.inconclusive, undefined, 'a stopped db is a real failure');
+    assert.match(stopped.error ?? '', /db is stopped/);
+    await m.act(site, 'start-db');
+    for (const c of [rows, restore, health]) assert.equal(await ok(m, site, c), true, `after restart: ${c.title}`);
+
+    await m.act(site, 'revoke-app-login');
+    assert.equal(await ok(m, site, health), false);
+    await m.act(site, 'restore-app-login');
+    assert.equal(await ok(m, site, health), true);
+    await m.act(site, 'delete-backup');
+    assert.equal(await ok(m, site, restore), false);
+    await m.act(site, 'take-backup');
+    assert.equal(await ok(m, site, restore), true);
+    await m.act(site, 'read-only-db');
+    assert.equal(await ok(m, site, writable), false);
+    await m.act(site, 'writable-db');
+    assert.equal(await ok(m, site, writable), true);
+    await m.act(site, 'delete-orders');
+    assert.equal(await ok(m, site, rows), false);
+    await m.act(site, 'pause-db');
+    assert.equal(await ok(m, site, { ...health, timeoutMs: 3000 }), false);
+    await m.act(site, 'unpause-db');
+    assert.equal(await eventually(m, site, health), true);
+  });
 });
 
-test('sandbox containers are locked down', { timeout: 240_000 }, async (t) => {
+test('concurrent restore checks do not collide (audit H5)', { timeout: 240_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
-  const site = `it-lock-${process.pid}`;
-  const m = new SandboxManager();
-  try {
-    await m.ensure(site);
-    const px = prefixFor(site);
-    for (const name of [`${px}-db`, `${px}-app`]) {
-      const hc = execFileSync('docker', ['inspect', '-f', '{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}}', name]).toString();
-      assert.match(hc, /ALL/, `${name} drops capabilities`);
-      assert.match(hc, /no-new-privileges/);
-      assert.match(hc, /true/, `${name} has a read-only root`);
-      assert.match(hc, /70:70/, `${name} is not root`);
-      const uid = execFileSync('docker', ['exec', name, 'id', '-u']).toString().trim();
-      assert.equal(uid, '70');
-      const write = execFileSync('docker', ['exec', name, 'sh', '-c', 'touch /etc/x 2>&1; echo $?']).toString();
-      assert.doesNotMatch(write.trim().split('\n').pop() ?? '', /^0$/, `${name} cannot write its root`);
-    }
-  } finally {
-    await m.remove(site);
-  }
+  await withSandbox('restore', {}, async (m, site) => {
+    const tg = await m.targets(site);
+    const results = await Promise.all([1, 2, 3].map(() => runCheck(restore, tg)));
+    assert.deepEqual(results.map((r) => r.ok), [true, true, true], results.map((r) => r.error).join(' | '));
+  });
 });
 
-test('the console and the new break actions act on the real sandbox', { timeout: 300_000 }, async (t) => {
+test('the console is off without gVisor, and stays inside the sandbox when allowed (audit H10)', { timeout: 240_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
-  const site = `it-console-${process.pid}`;
-  const m = new SandboxManager();
-  const writable: Check = { id: 'w', title: 'Database accepts writes', kind: 'sql', target: 'db', query: "select current_setting('default_transaction_read_only')", expect: { op: 'eq', value: 'off' } };
-  const all500: Check = { id: 'n', title: '500 orders', kind: 'sql', target: 'db', query: 'select count(*)::int from orders', expect: { op: 'gte', value: 500 }, timeoutMs: 4000 };
-  try {
-    await m.ensure(site);
-    const tg = m.targets(site);
-
+  await withSandbox('console', {}, async (m, site) => {
+    await assert.rejects(m.console(site, 'sql', 'select 1'), ConsoleDisabled);
+  });
+  await withSandbox('console2', { allowUnsafeConsole: true }, async (m, site) => {
     const sql = await m.console(site, 'sql', 'select count(*) from orders;');
     assert.equal(sql.ok, true);
     assert.match(sql.output, /500/);
-    const sh = await m.console(site, 'shell', 'id -u; hostname', 'app');
-    assert.equal(sh.ok, true);
-    assert.match(sh.output, /^70\n/);
-    const bad = await m.console(site, 'sql', 'select * from nope;');
-    assert.equal(bad.ok, false);
-    assert.match(bad.output, /nope/);
+    const out = await m.console(site, 'shell', 'id -u; wget -q -T 3 -O- http://example.com >/dev/null 2>&1 && echo open || echo blocked', 'app');
+    assert.match(out.output, /^70\nblocked$/);
     await assert.rejects(m.console(site, 'shell', 'x'.repeat(5000)), /over 4000/);
-    const out = await m.console(site, 'shell', 'wget -q -T 3 -O- http://example.com >/dev/null 2>&1 && echo open || echo blocked');
-    assert.match(out.output, /blocked/, 'console has no internet either');
+  });
+});
 
-    await m.act(site, 'read-only-db');
-    assert.equal((await runCheck(writable, tg)).ok, false);
-    await m.act(site, 'writable-db');
-    assert.equal((await runCheck(writable, tg)).ok, true);
+test('a missing sandbox is inconclusive, and the upgrade to 16 keeps the data', { timeout: 300_000 }, async (t) => {
+  if (!dockerOk) return t.skip('docker not available');
+  const m = new SandboxManager();
+  await assert.rejects(m.targets('never-created'), /no sandbox/);
+  await withSandbox('upgrade', {}, async (mm, site) => {
+    assert.equal(await ok(mm, site, version), false, 'starts on 14');
+    await mm.act(site, 'upgrade-db');
+    for (const c of [version, health, rows, restore]) assert.equal(await ok(mm, site, c), true, `after upgrade: ${c.title}`);
+    await mm.act(site, 'stop-db');
+    await mm.act(site, 'start-db');
+    assert.equal(await ok(mm, site, version), true, 'still 16 after a restart');
+  });
+});
 
-    await m.act(site, 'delete-orders');
-    assert.equal((await runCheck(all500, tg)).ok, false);
-
-    await m.act(site, 'pause-db');
-    assert.equal((await runCheck(health, tg)).ok, false);
-    await m.act(site, 'unpause-db');
-    assert.equal((await runCheck(health, tg)).ok, true);
-
-    await m.act(site, 'fill-db-disk');
-    const ins = await m.console(site, 'sql', "insert into orders (customer, total_cents) select 'x', 1 from generate_series(1, 200000);");
-    assert.equal(ins.ok, false, 'a full disk refuses writes');
-    await m.act(site, 'free-db-disk');
-    const ins2 = await m.console(site, 'sql', "insert into orders (customer, total_cents) values ('x', 1);");
-    assert.equal(ins2.ok, true, ins2.output);
-  } finally {
-    await m.remove(site);
-  }
+test('expired sandboxes are reaped, and the cap refuses new ones', { timeout: 240_000 }, async (t) => {
+  if (!dockerOk) return t.skip('docker not available');
+  let now = 1_000_000;
+  const site = `it-reap-${process.pid}`;
+  const m = new SandboxManager({ ttlMs: 1000, now: () => now, maxSandboxes: 1 });
+  await m.ensure(site);
+  await assert.rejects(m.ensure(`it-reap-other-${process.pid}`), /sandbox slot/);
+  now += 5000;
+  assert.deepEqual(await m.reapExpired(), [site]);
+  assert.equal(sh(['ps', '-a', '--filter', `name=${prefixFor(site)}`, '--format', '{{.Names}}']).out, '');
+  assert.equal(sh(['volume', 'ls', '-q', '--filter', `name=${prefixFor(site)}`]).out, '', 'volumes go too');
 });

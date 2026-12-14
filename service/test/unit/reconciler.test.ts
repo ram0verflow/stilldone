@@ -1,114 +1,169 @@
-import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { ContractStore } from '../../src/contract/store.js';
+import { after, before, test } from 'node:test';
 import { Reconciler, type ReconcileEvent } from '../../src/contract/reconciler.js';
+import { TargetUnavailable, type TargetResolver } from '../../src/contract/runners.js';
+import { ContractStore } from '../../src/contract/store.js';
 import type { Contract } from '../../src/contract/types.js';
+import { fakeApp, targetsFor, type FakeApp } from '../helpers.js';
 
-let server: http.Server;
-let base = '';
-let answers: number[] = [];
-let fallback = 200;
+let app: FakeApp;
+before(async () => { app = await fakeApp(); });
+after(() => app.close());
 
-before(async () => {
-  server = http.createServer((_req, res) => {
-    const code = answers.length ? answers.shift()! : fallback;
-    res.writeHead(code).end('x');
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
-after(() => new Promise<void>((r) => server.close(() => r())));
-
-function contract(id = 'c1'): Contract {
+function contract(id = 'c1', siteId = 'site-a', intervalSec = 60): Contract {
   return {
-    id, siteId: 'site-a', issueKey: 'OPS-1', outcome: 'API answers', type: 'verified',
-    checks: [{ id: 'up', title: 'API answers 200', kind: 'http', target: 'app', path: '/' }],
-    intervalSec: 60, version: 1, createdAt: '2026-12-14T00:00:00Z',
+    id, siteId, issueKey: `OPS-${id}`, outcome: 'API answers', type: 'verified',
+    checks: [{ id: 'up', title: 'API answers 200', kind: 'http', target: 'app', path: '/health' }],
+    intervalSec, version: 1, createdAt: '2026-12-14T00:00:00Z',
   };
 }
 
-function setup(clockStart = Date.parse('2026-12-14T10:00:00Z')) {
-  let now = clockStart;
+function setup(targets?: () => Promise<TargetResolver>) {
+  let now = Date.parse('2026-12-14T10:00:00Z');
   const store = new ContractStore();
   const events: ReconcileEvent[] = [];
   const r = new Reconciler({
-    store,
-    targetsFor: () => ({ httpBase: () => base, pgConfig: () => ({}), container: () => '' }),
-    onEvent: (e) => { events.push(e); },
-    confirmDelayMs: 1,
+    store, onEvent: (e) => { events.push(e); }, confirmDelayMs: 5_000, retryMs: 30_000,
+    targetsFor: targets ?? (async () => targetsFor(app)),
     clock: () => new Date(now),
-    sleep: async () => {},
   });
   return { store, events, r, advance: (sec: number) => { now += sec * 1000; } };
 }
 
-test('first passing check reports verified, later passes stay quiet', async () => {
-  fallback = 200; answers = [];
-  const { store, events, r } = setup();
-  store.save(contract());
-  await r.check(contract());
-  await r.check(contract());
-  assert.deepEqual(events.map((e) => e.type), ['verified']);
-  assert.equal(store.status('c1')?.state, 'holding');
-});
+const types = (es: ReconcileEvent[]) => es.map((e) => e.type);
 
-test('a single blip is confirmed away and does not reopen anything', async () => {
-  fallback = 200; answers = [503];
-  const { store, events, r } = setup();
-  store.save(contract());
-  await r.check(contract());
-  assert.deepEqual(events.map((e) => e.type), ['verified']);
-  assert.equal(store.history('c1').length, 1);
-});
-
-test('a confirmed failure breaks, repeats as still_broken, and restores with duration', async () => {
-  fallback = 200; answers = [];
+test('a holding contract breaks only after a second failing check, then restores with its duration', async () => {
+  app.status.clear();
   const { store, events, r, advance } = setup();
   store.save(contract());
-  await r.check(contract());
-  fallback = 503;
+  await r.check('c1');
+  assert.deepEqual(types(events), ['became_true']);
+
+  app.status.set('/health', 500);
   advance(60);
-  const s = await r.check(contract());
-  assert.equal(s.state, 'broken');
-  assert.deepEqual(s.failing, ['up']);
-  r.markRepairing('c1');
-  assert.equal(store.status('c1')?.state, 'repairing');
-  advance(60);
-  await r.check(contract());
-  fallback = 200;
-  advance(120);
-  await r.check(contract());
-  assert.deepEqual(events.map((e) => e.type), ['verified', 'broke', 'still_broken', 'restored']);
+  assert.equal((await r.check('c1'))?.state, 'suspect');
+  assert.deepEqual(types(events), ['became_true'], 'one failure is only suspicious');
+  advance(5);
+  const broken = await r.check('c1');
+  assert.equal(broken?.state, 'broken');
+  assert.deepEqual(broken?.failing, ['up']);
+  advance(30);
+  await r.check('c1');
+  assert.deepEqual(types(events), ['became_true', 'broke'], 'staying broken is not news');
+
+  app.status.clear();
+  advance(30);
+  await r.check('c1');
+  assert.deepEqual(types(events), ['became_true', 'broke', 'restored']);
   const restored = events.at(-1);
-  assert.ok(restored && restored.type === 'restored');
-  assert.equal(restored.brokenForSec, 180);
-  assert.equal(store.status('c1')?.brokeAt, undefined);
+  assert.equal(restored?.type === 'restored' && restored.brokenForSec, 60);
 });
 
-test('tick only checks contracts that are due', async () => {
-  fallback = 200; answers = [];
+test('a failure that clears on the confirming check never reopens anything', async () => {
+  app.status.clear();
+  const { store, events, r, advance } = setup();
+  store.save(contract());
+  await r.check('c1');
+  app.status.set('/health', 503);
+  advance(60);
+  await r.check('c1');
+  app.status.clear();
+  advance(5);
+  assert.equal((await r.check('c1'))?.state, 'holding');
+  assert.deepEqual(types(events), ['became_true']);
+});
+
+test('a contract that was never true stays quiet until it becomes true', async () => {
+  app.status.set('/health', 500);
+  const { store, events, r, advance } = setup();
+  store.save(contract());
+  assert.equal((await r.check('c1'))?.state, 'not_yet');
+  advance(60);
+  await r.check('c1');
+  assert.deepEqual(events, []);
+  app.status.clear();
+  advance(60);
+  await r.check('c1');
+  assert.deepEqual(types(events), ['became_true']);
+});
+
+test('no sandbox or no Docker is inconclusive: nothing breaks, nothing reopens', async () => {
+  app.status.clear();
+  let down = false;
+  const { store, events, r, advance } = setup(async () => {
+    if (down) throw new TargetUnavailable('Docker is unavailable');
+    return targetsFor(app);
+  });
+  store.save(contract());
+  await r.check('c1');
+  down = true;
+  for (let i = 0; i < 3; i++) {
+    advance(60);
+    const s = await r.check('c1');
+    assert.equal(s?.state, 'holding');
+    assert.equal(s?.inconclusive, true);
+  }
+  down = false;
+  advance(60);
+  const s = await r.check('c1');
+  assert.equal(s?.inconclusive, undefined);
+  assert.deepEqual(types(events), ['became_true']);
+});
+
+test('concurrent checks of one contract produce one event, not two', async () => {
+  // Audit H4: a click and the timer checking at once queued two reopens.
+  app.status.clear();
+  const { store, events, r, advance } = setup();
+  store.save(contract());
+  await r.check('c1');
+  app.status.set('/health', 500);
+  advance(60);
+  await Promise.all([r.check('c1'), r.check('c1'), r.check('c1')]);
+  assert.deepEqual(types(events), ['became_true'], 'checks in the same instant only make it suspect');
+  advance(5);
+  await Promise.all([r.check('c1'), r.check('c1'), r.check('c1')]);
+  assert.deepEqual(types(events), ['became_true', 'broke']);
+});
+
+test('history merges identical results, so storage stays small', async () => {
+  app.status.clear();
   const { store, r, advance } = setup();
-  store.save(contract('a'));
-  store.save(contract('b'));
+  store.save(contract());
+  for (let i = 0; i < 50; i++) { await r.check('c1'); advance(60); }
+  const h = store.history('c1');
+  assert.equal(h.length, 1);
+  assert.equal(h[0]?.seen, 50);
+  assert.equal(store.status('c1')?.checks, 50);
+});
+
+test('tick checks due contracts, fairly across sites, and skips deactivated ones', async () => {
+  app.status.clear();
+  const { store, r, advance } = setup();
+  for (let i = 0; i < 12; i++) store.save(contract(`busy${i}`, 'busy-site'));
+  store.save(contract('quiet', 'quiet-site'));
+  store.save(contract('gone', 'quiet-site'));
+  store.deactivate('gone');
+  const due = store.due(new Date(Date.parse('2026-12-14T10:00:00Z')), 6, 5);
+  assert.ok(due.some((c) => c.id === 'quiet'), 'a busy site cannot starve another');
+  assert.ok(!due.some((c) => c.id === 'gone'));
   await r.tick();
-  assert.equal(store.history('a').length, 1);
+  await r.tick();
+  await r.tick();
+  assert.equal(store.status('quiet')?.checks, 1);
+  assert.equal(store.status('gone')?.checks, 0);
   advance(30);
   await r.tick();
-  assert.equal(store.history('a').length, 1, 'not due yet');
-  advance(31);
-  await r.tick();
-  assert.equal(store.history('a').length, 2);
-  assert.equal(store.history('b').length, 2);
+  assert.equal(store.status('quiet')?.checks, 1, 'not due again yet');
 });
 
-test('deactivated contracts are not checked', async () => {
-  fallback = 200; answers = [];
+test('a superseded contract is not checked', async () => {
+  app.status.clear();
   const { store, r } = setup();
-  store.save(contract('a'));
-  store.deactivate('a');
-  await r.tick();
-  assert.equal(store.history('a').length, 0);
-  assert.equal(store.bySite('site-a').length, 0);
+  const a = contract('a');
+  const b = { ...contract('b'), issueKey: a.issueKey };
+  store.save(a);
+  store.save(b);
+  assert.deepEqual(store.supersede(b), ['a']);
+  assert.equal(await r.check('a'), undefined);
+  assert.deepEqual(store.forIssue('site-a', a.issueKey).map((c) => c.id), ['b']);
 });

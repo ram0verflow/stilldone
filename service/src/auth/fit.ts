@@ -19,7 +19,7 @@ export interface FitClaims {
     module?: { type?: string; key?: string };
     environment?: { id?: string; type?: string };
   };
-  context?: { cloudId?: string; siteUrl?: string };
+  context?: { cloudId?: string; siteUrl?: string; extension?: { issue?: { key?: string; id?: string } } };
   principal?: string;
   icLabel?: string;
 }
@@ -35,7 +35,7 @@ export function jwksKeySource(url = FORGE_JWKS_URL, ttlMs = 60 * 60 * 1000, fetc
   let inflight: Promise<void> | undefined;
   const refresh = async () => {
     const res = await fetchFn(url, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new FitError(`JWKS fetch failed: HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`JWKS fetch failed: HTTP ${res.status}`);
     const body = (await res.json()) as { keys?: (JsonWebKey & { kid?: string })[] };
     const next = new Map<string, KeyObject>();
     for (const k of body.keys ?? []) {
@@ -48,7 +48,13 @@ export function jwksKeySource(url = FORGE_JWKS_URL, ttlMs = 60 * 60 * 1000, fetc
     const stale = Date.now() - fetchedAt > ttlMs;
     if (stale || !keys.has(kid)) {
       // One refetch at a time; an unknown kid can't force a fetch storm.
-      if (!inflight && (stale || Date.now() - fetchedAt > 30_000)) inflight = refresh().finally(() => { inflight = undefined; });
+      if (!inflight && (stale || Date.now() - fetchedAt > 30_000)) {
+        // A failed refresh keeps the keys we have: Atlassian rotates keys
+        // slowly, so a JWKS outage shouldn't lock every site out.
+        inflight = refresh()
+          .catch((e: unknown) => { console.error(String(e)); if (keys.size) fetchedAt = Date.now() - ttlMs + 60_000; })
+          .finally(() => { inflight = undefined; });
+      }
       if (inflight) await inflight;
     }
     return keys.get(kid);
@@ -56,7 +62,11 @@ export function jwksKeySource(url = FORGE_JWKS_URL, ttlMs = 60 * 60 * 1000, fetc
 }
 
 function b64urlJson<T>(part: string): T {
-  return JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as T;
+  try {
+    return JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as T;
+  } catch {
+    throw new FitError('malformed token');
+  }
 }
 
 export interface VerifyOptions {

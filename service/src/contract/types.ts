@@ -78,6 +78,11 @@ export interface Evidence {
   observed: string;
   expected: string;
   error?: string;
+  /**
+   * The check could not tell: the sandbox is missing or Docker is down. Says
+   * nothing about the outcome, so it never breaks or restores a contract.
+   */
+  inconclusive?: boolean;
   at: string;
   ms: number;
 }
@@ -85,6 +90,8 @@ export interface Evidence {
 export interface Verdict {
   contractId: string;
   holds: boolean;
+  /** True when any check was inconclusive; then `holds` is false and means nothing. */
+  inconclusive?: boolean;
   evidence: Evidence[];
   at: string;
 }

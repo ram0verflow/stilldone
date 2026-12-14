@@ -1,7 +1,9 @@
 #!/bin/sh
-# Writes /backups/latest.dump from the shop database.
+# Writes the latest dump of the shop database. Backups live on the database's
+# own volume, so they survive restarts.
 set -e
-mkdir -p /backups
-pg_dump -U postgres -Fc shop > /backups/latest.dump.tmp
-mv /backups/latest.dump.tmp /backups/latest.dump
+dir="${BACKUP_DIR:-/var/lib/postgresql/data/backups}"
+mkdir -p "$dir"
+pg_dump -U postgres -Fc shop > "$dir/latest.dump.tmp"
+mv "$dir/latest.dump.tmp" "$dir/latest.dump"
 echo "backup written"

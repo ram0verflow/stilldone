@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { dbOf, type Db } from './db.js';
+import type { LastUsedStore } from './sandbox/manager.js';
 
 /** One Jira site that installed the app. Follows Atlassian's recommended jiraInstallations schema. */
 export interface Installation {
@@ -12,12 +13,11 @@ export interface Installation {
 }
 
 export class InstallationStore {
-  private db: DatabaseSync;
+  readonly db: Db;
 
-  constructor(path = ':memory:') {
-    this.db = new DatabaseSync(path);
+  constructor(db?: Db | string) {
+    this.db = dbOf(db);
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS jira_installations (
         cloud_id TEXT PRIMARY KEY,
         installation_id TEXT NOT NULL,
@@ -67,4 +67,15 @@ export class InstallationStore {
 export function cloudIdFromAri(ari: string): string | undefined {
   const m = /^ari:cloud:jira::site\/([0-9a-fA-F-]{8,})$/.exec(ari);
   return m?.[1];
+}
+
+/** When each site last used its sandbox, kept in the database so restarts don't reset it. */
+export function sandboxUsage(db: Db): LastUsedStore {
+  db.exec('CREATE TABLE IF NOT EXISTS sandbox_usage (site_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+  return {
+    get: (siteId) => (db.prepare('SELECT last_used_at AS at FROM sandbox_usage WHERE site_id = ?').get(siteId) as { at: number } | undefined)?.at,
+    set: (siteId, at) => { db.prepare('INSERT INTO sandbox_usage (site_id, last_used_at) VALUES (?, ?) ON CONFLICT(site_id) DO UPDATE SET last_used_at = excluded.last_used_at').run(siteId, at); },
+    delete: (siteId) => { db.prepare('DELETE FROM sandbox_usage WHERE site_id = ?').run(siteId); },
+    all: () => (db.prepare('SELECT site_id AS siteId, last_used_at AS at FROM sandbox_usage').all() as { siteId: string; at: number }[]),
+  };
 }

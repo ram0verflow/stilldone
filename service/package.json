@@ -5,7 +5,7 @@
   "description": "Remote service for Still Done: keeps Jira outcomes true against real systems.",
   "type": "module",
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.16"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

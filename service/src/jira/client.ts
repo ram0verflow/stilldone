@@ -1,5 +1,6 @@
 // Minimal Jira REST client for the writes Still Done makes: comments and
 // transitions. Uses the app system token so changes show as the app.
+import type { Outbox, OutboxItem } from './outbox.js';
 
 export interface JiraClientOptions {
   cloudId: string;
@@ -7,6 +8,12 @@ export interface JiraClientOptions {
   apiBase?: string;
   fetchFn?: typeof fetch;
 }
+
+interface Transition { id: string; name: string; to: { name: string; statusCategory?: { key: string } } }
+
+/** Transitions into a done status that don't mean "done": never used to close. */
+const NOT_REALLY_DONE = /won'?t|cancel|reject|declin|duplicate|invalid|abandon|obsolete/i;
+const DONE_NAME = /\b(done|resolve|close|complete|finish)/i;
 
 export class JiraClient {
   private base: string;
@@ -32,32 +39,52 @@ export class JiraClient {
     return this.call('POST', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`, { body: adf(text) });
   }
 
-  async transitions(issueKey: string): Promise<{ id: string; name: string; to: { name: string; statusCategory?: { key: string } } }[]> {
-    const r = (await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`)) as { transitions?: never[] };
+  /** The work item's status name and category key (new, indeterminate, done). */
+  async status(issueKey: string): Promise<{ name: string; category: string }> {
+    const r = (await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=status`)) as
+      { fields?: { status?: { name?: string; statusCategory?: { key?: string } } } } | undefined;
+    const s = r?.fields?.status;
+    return { name: s?.name ?? 'unknown', category: s?.statusCategory?.key ?? 'unknown' };
+  }
+
+  private async transitions(issueKey: string): Promise<Transition[]> {
+    const r = (await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`)) as { transitions?: Transition[] };
     return r?.transitions ?? [];
   }
 
+  private async doTransition(issueKey: string, t: Transition): Promise<void> {
+    await this.call('POST', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`, { transition: { id: t.id } });
+  }
+
   /**
-   * Moves the work item out of Done. Prefers a transition named like
-   * "Reopen", then one into an in-progress status, then into a to-do status.
+   * Moves a done work item back to work. A work item that isn't done is left
+   * alone. Returns what happened, in words for the comment.
    */
-  async reopen(issueKey: string): Promise<string | undefined> {
+  async reopen(issueKey: string): Promise<string> {
+    const s = await this.status(issueKey);
+    if (s.category !== 'done') return `${issueKey} is already ${s.name}, so I left its status alone.`;
     const ts = await this.transitions(issueKey);
     const pick = ts.find((t) => /reopen/i.test(t.name))
       ?? ts.find((t) => t.to.statusCategory?.key === 'indeterminate')
       ?? ts.find((t) => t.to.statusCategory?.key === 'new');
-    if (!pick) return undefined;
-    await this.call('POST', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`, { transition: { id: pick.id } });
-    return pick.to.name;
+    if (!pick) return `I couldn't move ${issueKey} out of ${s.name}: its workflow has no transition back to work.`;
+    await this.doTransition(issueKey, pick);
+    return `Moved ${issueKey} from ${s.name} to ${pick.to.name}.`;
   }
 
-  /** Moves the work item into a Done-category status, if a transition exists. */
-  async close(issueKey: string): Promise<string | undefined> {
-    const ts = await this.transitions(issueKey);
-    const pick = ts.find((t) => t.to.statusCategory?.key === 'done');
-    if (!pick) return undefined;
-    await this.call('POST', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`, { transition: { id: pick.id } });
-    return pick.to.name;
+  /**
+   * Moves a work item to a real done status ("Done", "Resolved"), never to
+   * "Won't Do" or "Cancelled". A work item that is already done is left alone.
+   */
+  async close(issueKey: string): Promise<string> {
+    const s = await this.status(issueKey);
+    if (s.category === 'done') return `${issueKey} is already ${s.name}.`;
+    const ts = (await this.transitions(issueKey)).filter((t) => t.to.statusCategory?.key === 'done'
+      && !NOT_REALLY_DONE.test(t.name) && !NOT_REALLY_DONE.test(t.to.name));
+    const pick = ts.find((t) => DONE_NAME.test(t.name) || DONE_NAME.test(t.to.name)) ?? ts[0];
+    if (!pick) return `I couldn't move ${issueKey} to done: its workflow has no transition there from ${s.name}.`;
+    await this.doTransition(issueKey, pick);
+    return `Moved ${issueKey} from ${s.name} to ${pick.to.name}.`;
   }
 }
 
@@ -71,22 +98,29 @@ export function adf(text: string): unknown {
   };
 }
 
-/** Sends every pending outbox item for a site. Returns how many went out. */
-export async function drainOutbox(
-  outbox: import('./outbox.js').Outbox, siteId: string, jira: JiraClient,
-): Promise<{ sent: number; failed: number }> {
+/** Sends one claimed item: move the work item (once), then comment with what happened. */
+async function send(outbox: Outbox, item: OutboxItem, jira: JiraClient): Promise<void> {
+  let moved = item.moved;
+  if (moved === undefined && item.kind !== 'comment') {
+    moved = item.kind === 'reopen' ? await jira.reopen(item.issueKey) : await jira.close(item.issueKey);
+    outbox.moved(item.id, moved);
+  }
+  await jira.addComment(item.issueKey, moved ? `${item.text}\n\n${moved}` : item.text);
+  outbox.done(item.id);
+}
+
+/** Sends what is ready for a site. Returns how many went out and failed. */
+export async function drainOutbox(outbox: Outbox, siteId: string, jira: JiraClient, limit = 10): Promise<{ sent: number; failed: number }> {
   let sent = 0; let failed = 0;
-  for (const item of outbox.pending(siteId)) {
+  // Different work items in parallel; each work item's own items stay in order.
+  await Promise.all(outbox.claim(siteId, limit).map(async (item) => {
     try {
-      if (item.op.kind === 'reopen') await jira.reopen(item.op.issueKey);
-      if (item.op.kind === 'close') await jira.close(item.op.issueKey);
-      await jira.addComment(item.op.issueKey, item.op.text);
-      outbox.done(item.id);
+      await send(outbox, item, jira);
       sent++;
     } catch (err) {
       outbox.failed(item.id, err instanceof Error ? err.message : String(err));
       failed++;
     }
-  }
+  }));
   return { sent, failed };
 }
