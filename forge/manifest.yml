@@ -1,9 +1,9 @@
 # Still Done: Forge app that registers the remote agent with Jira.
-# Not deployed. Abhiram runs `forge register` (which fills in app.id),
+# Registered (app.id below). Abhiram runs
 # `forge lint`, `forge deploy` and `forge install` himself.
 # Lines marked VERIFY follow the docs' examples but haven't passed `forge lint` yet.
 app:
-  id: ari:cloud:ecosystem::app/REPLACE-WITH-forge-register
+  id: ari:cloud:ecosystem::app/3982779a-ba41-4d4c-b629-a3c030625ce5
   name: still-done
 
 modules:
