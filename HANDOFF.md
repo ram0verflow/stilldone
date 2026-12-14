@@ -55,5 +55,4 @@ Not tested: anything against real Jira/Forge. `forge lint` was not run (installi
 
 ## Where the code is
 
-- `/mnt/project-files/stilldone/` in this project: `stilldone.bundle` (full git history: `git clone stilldone.bundle stilldone`) and `stilldone-source.tar.gz`.
-- GitHub: branch `still-done` on private `ram0verflow/locomo-research` (pushed with Abhiram's yes). It has its own history, not based on `main`, so check it out on its own: `git fetch origin still-done && git switch still-done` (or clone with `-b still-done`). `main` was not touched.
+- GitHub: `ram0verflow/stilldone` (this repo), branch `main`. The history was moved here from a branch pushed to `ram0verflow/locomo-research` by mistake; commit authors and trailers were normalised on the way.
