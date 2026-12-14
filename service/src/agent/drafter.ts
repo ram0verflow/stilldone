@@ -34,10 +34,9 @@ export class TemplateDrafter implements Drafter {
       if (!checks.some((x) => x.id === c.id)) { checks.push(c); why.push(reason); }
     };
 
-    const pg = /postgres(?:ql)?\s*(?:v(?:ersion)?\s*)?(?:\d{1,2}\s*(?:→|->|to)\s*)?(\d{2})\b/i.exec(text)
-      ?? /upgrade.*(?:postgres|database|db).*?\bto\s*(\d{2})\b/i.exec(text);
+    const pg = postgresTarget(text);
     if (pg) {
-      const v = Number(pg[1]);
+      const v = pg;
       add({ id: 'pg-version', title: `Postgres runs version ${v}`, kind: 'sql', target: TARGETS.db,
         query: "select current_setting('server_version_num')::int / 10000", expect: { op: 'eq', value: v } },
       `The work item asks for Postgres ${v}, so the running server must report major version ${v}.`);
@@ -80,6 +79,30 @@ export class TemplateDrafter implements Drafter {
 
     return { outcome: input.summary.trim(), type, checks, why, intervalSec: type === 'attested' ? 3600 : 60 };
   }
+}
+
+/**
+ * The Postgres major version a work item asks for, in the ways people write
+ * it: "Upgrade Postgres to 16", "Update postgres to v16", "PostgreSQL 14 -> 16",
+ * "move the db to pg16", "Postgres version 16". Only 9.x and 10+ majors count.
+ */
+export function postgresTarget(text: string): number | undefined {
+  const names = String.raw`(?:postgre(?:s|sql)|pg)`;
+  const ver = String.raw`v?(?:ersion\s*)?(\d{2})(?:\.\d+)*\b`;
+  const patterns = [
+    // an upgrade with a target: "postgres ... to 16", "postgres 14 -> 16"
+    new RegExp(String.raw`\b${names}\b[^\n]{0,40}?(?:\bto\b|→|->)\s*(?:${names}\s*)?${ver}`, 'i'),
+    // the version right after the name: "Postgres 16", "pg16", "postgres v16"
+    new RegExp(String.raw`\b${names}\s*${ver}`, 'i'),
+    // the database named first: "upgrade the database to 16"
+    new RegExp(String.raw`\b(?:upgrade|update|move|migrate)\b[^\n]{0,40}?\b(?:database|db)\b[^\n]{0,20}?\bto\s*(?:${names}\s*)?${ver}`, 'i'),
+  ];
+  for (const re of patterns) {
+    const m = re.exec(text);
+    const v = m ? Number(m[1]) : NaN;
+    if (v >= 10 && v <= 30) return v;
+  }
+  return undefined;
 }
 
 function slug(s: string): string {
