@@ -115,7 +115,7 @@ export function mentions(text: string, facts: SandboxFacts): Mentions {
     const found: Probe[] = [];
     const v = postgresTarget(clause);
     if (v !== undefined) found.push(probes.pgMajor(v));
-    for (const t of facts.tables) if (new RegExp(`\\b${t}\\b`, 'i').test(clause)) found.push(probes.tableRows(t));
+    for (const t of facts.tables) if (tableWord(t).test(clause)) found.push(probes.tableRows(t));
     for (const r of facts.routes) if (r !== '/' && clause.includes(r)) found.push(probes.route(r, maxMs));
     for (const [re, route] of ROUTE_WORDS) if (re.test(clause) && facts.routes.includes(route)) found.push(probes.route(route, maxMs));
     if (facts.backups && BACKUP.test(clause)) found.push(probes.backupRestores());
@@ -125,6 +125,18 @@ export function mentions(text: string, facts: SandboxFacts): Mentions {
     }
   }
   return { wanted: wanted.filter((p) => !unwanted.includes(p.check.id)), unwanted };
+}
+
+/**
+ * How a text names a table: its name, or for a plural name the singular too
+ * ("keep every order" names table orders), but not the idioms "in order to"
+ * or "order of". Table names are plain identifiers read from the catalogue.
+ */
+function tableWord(t: string): RegExp {
+  const singular = /^[a-z_][a-z0-9_]*[a-z]s$/.test(t) && t.length > 3 ? t.slice(0, -1) : '';
+  return singular
+    ? new RegExp(`\\b${t}\\b|(?<!\\bin\\s)\\b${singular}\\b(?!\\s+(?:to|of)\\b)`, 'i')
+    : new RegExp(`\\b${t}\\b`, 'i');
 }
 
 export class CatalogueDrafter implements Drafter {

@@ -67,3 +67,9 @@ test('backups are only offered when the sandbox keeps them', async () => {
   const d = await draft('Nightly backups must restore', undefined, { ...SHOP_FACTS, backups: false });
   assert.deepEqual(d.checks, []);
 });
+
+test('a table is named in the singular too, but not by "in order to"', async () => {
+  assert.deepEqual(await ids('Update postgres to v16', 'keep every order'), ['pg-version', 'rows-orders']);
+  assert.deepEqual(await ids('Update postgres to v16', 'in order to speed things up'), ['pg-version']);
+  assert.deepEqual(await ids('Fix the order of the menu items'), []);
+});
