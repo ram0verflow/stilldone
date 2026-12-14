@@ -1,0 +1,196 @@
+// One isolated sandbox per Jira site: a Postgres "db" and a small "app" on an
+// internal Docker network with no route out. Judges break things in it; the
+// reconciler notices. Sandboxes expire and are wiped.
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import type { TargetResolver } from '../contract/runners.js';
+
+const BIN_DIR = fileURLToPath(new URL('../../sandbox/bin', import.meta.url));
+
+export interface SandboxOptions {
+  image?: string;
+  /** How long a sandbox lives after it was last ensured. */
+  ttlMs?: number;
+  memory?: string;
+  cpus?: string;
+  /** Kept for deployments that publish ports; local setups use container IPs. */
+  host?: string;
+  docker?: (args: string[], timeoutMs?: number) => Promise<string>;
+  now?: () => number;
+}
+
+export interface SandboxInfo { siteId: string; prefix: string; dbIp: string; appIp: string; expiresAt: number }
+
+/** The "break it" menu. Each is a real operation on the judge's own sandbox. */
+export const ACTIONS = {
+  'stop-db': 'Stop the database',
+  'start-db': 'Start the database',
+  'stop-app': 'Stop the app',
+  'start-app': 'Start the app',
+  'drop-orders': 'Drop the orders table',
+  'delete-backup': 'Delete the latest backup',
+  'take-backup': 'Take a backup now',
+  'revoke-app-login': 'Revoke the app user\'s login',
+  'restore-app-login': 'Restore the app user\'s login',
+} as const;
+export type ActionName = keyof typeof ACTIONS;
+
+function defaultDocker(args: string[], timeoutMs = 120_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('docker', args, { timeout: timeoutMs, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`docker ${args[0]} failed: ${(stderr || err.message).trim().slice(0, 300)}`));
+      else resolve(stdout.trim());
+    });
+  });
+}
+
+export function prefixFor(siteId: string): string {
+  return `sd-${createHash('sha256').update(siteId).digest('hex').slice(0, 12)}`;
+}
+
+export class SandboxManager {
+  private o: Required<SandboxOptions>;
+  private cache = new Map<string, SandboxInfo>();
+  private creating = new Map<string, Promise<SandboxInfo>>();
+
+  constructor(o: SandboxOptions = {}) {
+    this.o = {
+      image: 'mirror.gcr.io/library/postgres:16-alpine',
+      ttlMs: 6 * 60 * 60 * 1000,
+      memory: '512m',
+      cpus: '0.5',
+      host: '127.0.0.1',
+      docker: defaultDocker,
+      now: () => Date.now(),
+      ...o,
+    };
+  }
+
+  /** Creates the site's sandbox if missing and extends its life. Safe to call often. */
+  ensure(siteId: string): Promise<SandboxInfo> {
+    const inflight = this.creating.get(siteId);
+    if (inflight) return inflight;
+    const p = this.doEnsure(siteId).finally(() => this.creating.delete(siteId));
+    this.creating.set(siteId, p);
+    return p;
+  }
+
+  private async doEnsure(siteId: string): Promise<SandboxInfo> {
+    const cached = this.cache.get(siteId);
+    if (cached && cached.expiresAt > this.o.now()) {
+      // Already running: just extend its life.
+      cached.expiresAt = this.o.now() + this.o.ttlMs;
+      return cached;
+    }
+    const d = this.o.docker;
+    const px = prefixFor(siteId);
+    const expiresAt = this.o.now() + this.o.ttlMs;
+    const exists = await d(['ps', '-a', '--filter', `name=^${px}-db$`, '--format', '{{.Names}}']);
+    if (!exists) {
+      await d(['network', 'create', '--internal', '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`, `${px}-net`]).catch((e: Error) => {
+        if (!/already exists/.test(e.message)) throw e;
+      });
+      const common = [
+        '--network', `${px}-net`, '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`,
+        '--memory', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
+        '--security-opt', 'no-new-privileges', '--restart', 'no',
+        '-v', `${BIN_DIR}:/sandbox/bin:ro`,
+      ];
+      await d(['run', '-d', '--name', `${px}-db`, '--network-alias', 'db', ...common,
+        '-e', 'POSTGRES_PASSWORD=sandbox', this.o.image]);
+      await this.waitForDb(px);
+      await d(['exec', `${px}-db`, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', '/sandbox/bin/seed.sql']);
+      await d(['exec', `${px}-db`, '/sandbox/bin/backup']);
+      await d(['run', '-d', '--name', `${px}-app`, '--network-alias', 'app', ...common, '--read-only', '--tmpfs', '/tmp',
+        '-e', 'PGPASSWORD=app', '--entrypoint', 'nc', this.o.image, '-lk', '-p', '8080', '-e', '/sandbox/bin/http-handler']);
+    }
+    await d(['container', 'update', '--restart', 'no', `${px}-db`]).catch(() => {});
+    const info: SandboxInfo = { siteId, prefix: px, dbIp: await this.ip(`${px}-db`), appIp: await this.ip(`${px}-app`), expiresAt };
+    this.cache.set(siteId, info);
+    return info;
+  }
+
+  private async waitForDb(px: string): Promise<void> {
+    for (let i = 0; i < 120; i++) {
+      // The official image restarts once during init; wait for the real server.
+      const ok = await this.o.docker(['exec', `${px}-db`, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1'], 5000).then(() => true, () => false);
+      if (ok) {
+        const ready = await this.o.docker(['exec', `${px}-db`, 'psql', '-U', 'postgres', '-h', '127.0.0.1', '-tAc', 'select 1'], 5000).then(() => true, () => false);
+        if (ready) return;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    throw new Error('sandbox database did not start');
+  }
+
+  private async ip(name: string): Promise<string> {
+    const out = await this.o.docker(['inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', name]).catch(() => '');
+    return out.split(/\s+/)[0] ?? '';
+  }
+
+  /** Where checks for this site run. IPs are refreshed after start actions. */
+  targets(siteId: string): TargetResolver {
+    const px = prefixFor(siteId);
+    const info = () => this.cache.get(siteId);
+    return {
+      httpBase: (t) => (t === 'app' ? `http://${info()?.appIp || '0.0.0.0'}:8080` : `http://${info()?.dbIp || '0.0.0.0'}:5432`),
+      pgConfig: () => ({ host: info()?.dbIp || '0.0.0.0', port: 5432, user: 'postgres', password: 'sandbox', database: 'shop' }),
+      container: (t) => `${px}-${t === 'app' ? 'app' : 'db'}`,
+    };
+  }
+
+  /** Runs a "break it" (or fix it) action in the site's own sandbox. */
+  async act(siteId: string, action: ActionName): Promise<string> {
+    if (!(action in ACTIONS)) throw new Error(`unknown action ${String(action)}`);
+    const px = prefixFor(siteId);
+    const d = this.o.docker;
+    const sql = (q: string) => d(['exec', `${px}-db`, 'psql', '-U', 'postgres', '-d', 'shop', '-v', 'ON_ERROR_STOP=1', '-c', q]);
+    switch (action) {
+      case 'stop-db': await d(['stop', '-t', '5', `${px}-db`]); break;
+      case 'start-db': await d(['start', `${px}-db`]); await this.waitForDb(px); break;
+      case 'stop-app': await d(['stop', '-t', '1', `${px}-app`]); break;
+      case 'start-app': await d(['start', `${px}-app`]); break;
+      case 'drop-orders': await sql('DROP TABLE IF EXISTS orders CASCADE'); break;
+      case 'delete-backup': await d(['exec', `${px}-db`, 'rm', '-f', '/backups/latest.dump']); break;
+      case 'take-backup': await d(['exec', `${px}-db`, '/sandbox/bin/backup']); break;
+      case 'revoke-app-login': await sql('ALTER ROLE app NOLOGIN'); break;
+      case 'restore-app-login': await sql('ALTER ROLE app LOGIN'); break;
+    }
+    if (action.startsWith('start-')) {
+      const cur = this.cache.get(siteId);
+      if (cur) this.cache.set(siteId, { ...cur, dbIp: await this.ip(`${px}-db`), appIp: await this.ip(`${px}-app`) });
+    }
+    return ACTIONS[action];
+  }
+
+  async remove(siteId: string): Promise<void> {
+    const px = prefixFor(siteId);
+    await this.o.docker(['rm', '-f', '-v', `${px}-app`, `${px}-db`]).catch(() => {});
+    await this.o.docker(['network', 'rm', `${px}-net`]).catch(() => {});
+    this.cache.delete(siteId);
+  }
+
+  /** After a restart, picks up sandboxes that are still running and gives them a fresh TTL. */
+  async rehydrate(): Promise<string[]> {
+    const out = await this.o.docker(['ps', '-a', '--filter', 'label=stilldone=1', '--format', '{{.Label "stilldone.site"}}']).catch(() => '');
+    const sites = [...new Set(out.split('\n').map((x) => x.trim()).filter(Boolean))];
+    for (const siteId of sites) {
+      const px = prefixFor(siteId);
+      this.cache.set(siteId, { siteId, prefix: px, dbIp: await this.ip(`${px}-db`), appIp: await this.ip(`${px}-app`), expiresAt: this.o.now() + this.o.ttlMs });
+    }
+    return sites;
+  }
+
+  has(siteId: string): boolean { return this.cache.has(siteId); }
+
+  /** Wipes sandboxes past their expiry. */
+  async reapExpired(): Promise<string[]> {
+    const now = this.o.now();
+    const gone: string[] = [];
+    for (const [siteId, info] of this.cache) {
+      if (info.expiresAt <= now) { await this.remove(siteId); gone.push(siteId); }
+    }
+    return gone;
+  }
+}

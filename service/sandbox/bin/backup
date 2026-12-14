@@ -1,0 +1,7 @@
+#!/bin/sh
+# Writes /backups/latest.dump from the shop database.
+set -e
+mkdir -p /backups
+pg_dump -U postgres -Fc shop > /backups/latest.dump.tmp
+mv /backups/latest.dump.tmp /backups/latest.dump
+echo "backup written"

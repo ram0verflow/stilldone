@@ -1,0 +1,10 @@
+#!/bin/sh
+# Restores the latest backup into a scratch database and prints its order count.
+# Exits non-zero if there is no backup or it does not restore.
+set -e
+[ -s /backups/latest.dump ] || { echo "no backup" >&2; exit 2; }
+dropdb -U postgres --if-exists restore_check
+createdb -U postgres restore_check
+trap 'dropdb -U postgres --if-exists restore_check' EXIT
+pg_restore -U postgres -d restore_check --no-owner /backups/latest.dump >/dev/null
+psql -U postgres -d restore_check -tAc 'select count(*) from orders'
