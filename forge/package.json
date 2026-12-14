@@ -1,0 +1,10 @@
+{
+  "name": "still-done-forge",
+  "private": true,
+  "description": "Forge app that registers Still Done with Jira. Not installed or deployed yet.",
+  "dependencies": {
+    "@forge/bridge": "latest",
+    "@forge/react": "latest",
+    "react": "^18.3.1"
+  }
+}

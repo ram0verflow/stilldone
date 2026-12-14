@@ -1,0 +1,97 @@
+# Still Done: Forge app that registers the remote agent with Jira.
+# Not deployed. Abhiram runs `forge register` (which fills in app.id),
+# `forge lint`, `forge deploy` and `forge install` himself.
+# Lines marked VERIFY follow the docs' examples but haven't passed `forge lint` yet.
+app:
+  id: ari:cloud:ecosystem::app/REPLACE-WITH-forge-register
+  name: still-done
+
+modules:
+  rovo:agentConnector:
+    - key: still-done-agent
+      name: Still Done
+      description: Turns a work item into an outcome contract, verifies it, and reopens the work item with evidence if the outcome stops being true.
+      icon: resource:agent-resources;icons/still-done.svg
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-json-rpc-endpoint
+
+  # The contract, its evidence timeline and the judge's break-it menu.
+  # VERIFY: UI Kit calling a remote through resolver.endpoint + invokeRemote.
+  jira:issuePanel:
+    - key: still-done-panel
+      title: Still Done
+      icon: resource:agent-resources;icons/still-done.svg
+      resource: panel
+      render: native
+      resolver:
+        endpoint: panel-endpoint
+
+  trigger:
+    - key: installed-trigger
+      endpoint: installed-endpoint
+      events:
+        - avi:forge:installed:app
+
+  # VERIFY: the docs' example uses `function:`; remote apps should accept `endpoint:`.
+  preUninstall:
+    - key: uninstall-trigger
+      endpoint: uninstall-endpoint
+
+  # Drains the outbox with a fresh system token, so reopen/close work without
+  # holding long-lived tokens. VERIFY: interval values (fiveMinute, hour, day, week).
+  scheduledTrigger:
+    - key: outbox-tick
+      endpoint: tick-endpoint
+      interval: fiveMinute
+
+  endpoint:
+    - key: a2a-json-rpc-endpoint
+      remote: still-done-remote
+      route: /a2a/json-rpc
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+    - key: installed-endpoint
+      remote: still-done-remote
+      route: /atlassian/installed
+      auth:
+        appSystemToken:
+          enabled: true
+    - key: uninstall-endpoint
+      remote: still-done-remote
+      route: /atlassian/uninstall
+    - key: panel-endpoint
+      remote: still-done-remote
+    - key: tick-endpoint
+      remote: still-done-remote
+      route: /atlassian/tick
+      auth:
+        appSystemToken:
+          enabled: true
+
+remotes:
+  - key: still-done-remote
+    baseUrl: https://REPLACE-WITH-our-host
+    operations:
+      - compute
+      - storage
+
+resources:
+  - key: agent-resources
+    path: static/agent
+  - key: panel
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:app-system-token
+    - read:app-user-token
+    - read:jira-work
+    - write:jira-work

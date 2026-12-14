@@ -20,6 +20,8 @@ export interface ServerDeps {
   onUninstall?: (cloudId: string) => void | Promise<void>;
   /** Called before each agent request, e.g. to make sure the site's sandbox is up. */
   onActivity?: (cloudId: string) => void | Promise<void>;
+  /** The site's sandbox, for the issue panel's "break it" menu. */
+  sandbox?: { act(siteId: string, action: string): Promise<string>; actions: Record<string, string> };
   clock?: () => Date;
 }
 
@@ -37,6 +39,13 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
+}
+
+class BadRequest extends Error {}
+
+async function readJson<T>(req: http.IncomingMessage): Promise<T> {
+  const raw = await readBody(req);
+  try { return JSON.parse(raw || '{}') as T; } catch { throw new BadRequest('body is not JSON'); }
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -75,7 +84,7 @@ export function createServer(d: ServerDeps): http.Server {
 
       if (path === '/atlassian/installed') {
         const { claims, cloudId } = await authed(req);
-        const ev = JSON.parse(await readBody(req)) as { context?: string; id?: string; installerAccountId?: string; eventType?: string };
+        const ev = await readJson<{ context?: string; id?: string; installerAccountId?: string; eventType?: string }>(req);
         const evCloud = ev.context ? cloudIdFromAri(ev.context) : undefined;
         if (evCloud && evCloud !== cloudId) return send(res, 400, { error: 'site mismatch' });
         d.installs.upsert({
@@ -94,6 +103,25 @@ export function createServer(d: ServerDeps): http.Server {
         return send(res, 200, { ok: true });
       }
 
+      // Called by the Forge issue panel (invokeRemote), so the FIT names the site and user.
+      if (path === '/panel/issue') {
+        const { cloudId } = await authed(req);
+        const { issueKey } = await readJson<{ issueKey?: string }>(req);
+        if (typeof issueKey !== 'string' || !/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey)) return send(res, 400, { error: 'bad issueKey' });
+        const items = d.contracts.bySite(cloudId).filter((c) => c.issueKey === issueKey).map((c) => ({
+          contract: c, status: d.contracts.status(c.id) ?? null, history: d.contracts.history(c.id, 20),
+        }));
+        return send(res, 200, { issueKey, contracts: items, actions: d.sandbox?.actions ?? {} });
+      }
+
+      if (path === '/panel/act') {
+        const { cloudId } = await authed(req);
+        const { action } = await readJson<{ action?: string }>(req);
+        if (!d.sandbox || typeof action !== 'string' || !Object.hasOwn(d.sandbox.actions, action)) return send(res, 400, { error: 'unknown action' });
+        const done = await d.sandbox.act(cloudId, action);
+        return send(res, 200, { ok: true, done });
+      }
+
       if (path === '/atlassian/tick') {
         const { cloudId } = await authed(req);
         const token = req.headers['x-forge-oauth-system'];
@@ -105,6 +133,7 @@ export function createServer(d: ServerDeps): http.Server {
       return send(res, 404, { error: 'not found' });
     } catch (e) {
       if (e instanceof FitError) return send(res, 401, { error: 'unauthorized' });
+      if (e instanceof BadRequest) return send(res, 400, { error: e.message });
       console.error('request failed', path, e);
       return send(res, 500, { error: 'internal' });
     }

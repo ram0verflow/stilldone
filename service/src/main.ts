@@ -14,7 +14,7 @@ import { jwksKeySource, verifyFit } from './auth/fit.js';
 import { Reconciler } from './contract/reconciler.js';
 import { ContractStore } from './contract/store.js';
 import { Outbox } from './jira/outbox.js';
-import { SandboxManager } from './sandbox/manager.js';
+import { ACTIONS, SandboxManager, type ActionName } from './sandbox/manager.js';
 import { createServer } from './server.js';
 import { InstallationStore } from './tenants.js';
 
@@ -44,6 +44,16 @@ const server = createServer({
   onInstall: async (cloudId) => { await sandboxes.ensure(cloudId); },
   onUninstall: async (cloudId) => { await sandboxes.remove(cloudId); },
   onActivity: async (cloudId) => { await sandboxes.ensure(cloudId); },
+  sandbox: {
+    actions: ACTIONS,
+    act: async (cloudId, action) => {
+      await sandboxes.ensure(cloudId);
+      const done = await sandboxes.act(cloudId, action as ActionName);
+      // Re-check this site's contracts now, so the judge sees the effect at once.
+      for (const c of contracts.bySite(cloudId)) void reconciler.check(c).catch((e) => console.error('check failed', e));
+      return done;
+    },
+  },
 });
 
 // Sandboxes outlive restarts; contracts on a reaped sandbox stop being checked,

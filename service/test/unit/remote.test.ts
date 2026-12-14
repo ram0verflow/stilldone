@@ -65,6 +65,7 @@ let contracts: ContractStore;
 let reconciler: Reconciler;
 let outbox: Outbox;
 const installed: string[] = [];
+const acted: [string, string][] = [];
 
 before(async () => {
   appServer = http.createServer((_q, r) => { r.writeHead(appStatus).end('status'); });
@@ -87,6 +88,7 @@ before(async () => {
     verify: (h) => verifyFit(h, { appId: APP, keys: async (kid) => (kid === 'k1' ? publicKey : undefined) }),
     jiraFor: (cloudId, token) => new JiraClient({ cloudId, token, fetchFn: fakeJiraFetch }),
     onInstall: (c) => { installed.push(c); },
+    sandbox: { actions: { 'stop-app': 'Stop the app' }, act: async (site, a) => { acted.push([site, a]); return 'Stop the app'; } },
   });
   await new Promise<void>((r) => svc.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(svc.address() as AddressInfo).port}`;
@@ -208,6 +210,23 @@ test('requests without a valid Forge Invocation Token are refused', async () => 
     assert.equal(res.status, 401, name);
   }
   await assert.rejects(verifyFit(fit({ alg: 'none' }), { appId: APP, keys: async () => publicKey }), FitError);
+});
+
+test('the issue panel sees only its own site, and can only run listed actions', async () => {
+  const post = (path: string, body: string, auth = fit()) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: auth }, body });
+  const mine = await (await post('/panel/issue', JSON.stringify({ issueKey: 'OPS-7' }))).json();
+  assert.ok(mine.contracts.length >= 1);
+  assert.ok(mine.contracts[0].history.length >= 1, 'evidence timeline');
+  assert.deepEqual(Object.keys(mine.actions), ['stop-app']);
+  const theirs = await (await post('/panel/issue', JSON.stringify({ issueKey: 'OPS-7' }), fit({ site: OTHER_SITE }))).json();
+  assert.equal(theirs.contracts.length, 0);
+  assert.equal((await post('/panel/issue', JSON.stringify({ issueKey: "x'; drop" }))).status, 400);
+  assert.equal((await post('/panel/issue', '{oops')).status, 400);
+  assert.equal((await post('/panel/act', JSON.stringify({ action: 'rm -rf /' }))).status, 400);
+  assert.equal((await post('/panel/act', JSON.stringify({ action: '__proto__' }))).status, 400);
+  const ok = await post('/panel/act', JSON.stringify({ action: 'stop-app' }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(acted, [[SITE, 'stop-app']]);
 });
 
 test('install events must match the token\'s site; uninstall stops checking', async () => {
