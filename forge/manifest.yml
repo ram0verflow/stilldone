@@ -83,7 +83,7 @@ modules:
 
 remotes:
   - key: still-done-remote
-    baseUrl: https://REPLACE-WITH-our-host
+    baseUrl: https://16-4-107-130.sslip.io
     operations:
       - compute
       - storage
