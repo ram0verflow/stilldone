@@ -53,6 +53,12 @@ const server = createServer({
       for (const c of contracts.bySite(cloudId)) void reconciler.check(c).catch((e) => console.error('check failed', e));
       return done;
     },
+    console: async (cloudId, kind, input, service) => {
+      await sandboxes.ensure(cloudId);
+      const out = await sandboxes.console(cloudId, kind, input, service);
+      for (const c of contracts.bySite(cloudId)) void reconciler.check(c).catch((e) => console.error('check failed', e));
+      return out;
+    },
   },
 });
 

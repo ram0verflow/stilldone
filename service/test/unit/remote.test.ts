@@ -66,6 +66,7 @@ let reconciler: Reconciler;
 let outbox: Outbox;
 const installed: string[] = [];
 const acted: [string, string][] = [];
+const consoled: [string, string, string, string][] = [];
 
 before(async () => {
   appServer = http.createServer((_q, r) => { r.writeHead(appStatus).end('status'); });
@@ -88,7 +89,11 @@ before(async () => {
     verify: (h) => verifyFit(h, { appId: APP, keys: async (kid) => (kid === 'k1' ? publicKey : undefined) }),
     jiraFor: (cloudId, token) => new JiraClient({ cloudId, token, fetchFn: fakeJiraFetch }),
     onInstall: (c) => { installed.push(c); },
-    sandbox: { actions: { 'stop-app': 'Stop the app' }, act: async (site, a) => { acted.push([site, a]); return 'Stop the app'; } },
+    sandbox: {
+      actions: { 'stop-app': 'Stop the app' },
+      act: async (site, a) => { acted.push([site, a]); return 'Stop the app'; },
+      console: async (site, kind, input, service) => { consoled.push([site, kind, input, service]); return { ok: true, output: 'ran' }; },
+    },
   });
   await new Promise<void>((r) => svc.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(svc.address() as AddressInfo).port}`;
@@ -246,4 +251,20 @@ test('install events must match the token\'s site; uninstall stops checking', as
   assert.equal(contracts.due(new Date(Date.now() + 86_400_000)).filter((c) => c.siteId === SITE).length, 0);
   const tickNoToken = await fetch(`${base}/atlassian/tick`, { method: 'POST', headers: { authorization: fit() } });
   assert.equal(tickNoToken.status, 400);
+});
+
+test('the console runs only in the caller\'s own sandbox and checks its input', async () => {
+  const post = (body: unknown, auth: string | null = fit()) =>
+    fetch(`${base}/panel/console`, { method: 'POST', headers: auth ? { authorization: auth } : {}, body: JSON.stringify(body) });
+  assert.equal((await post({ kind: 'sql', input: 'select 1' }, null)).status, 401);
+  assert.equal((await post({ kind: 'python', input: 'x' })).status, 400);
+  assert.equal((await post({ kind: 'shell', input: 'id', service: 'host' })).status, 400);
+  assert.equal((await post({ kind: 'sql' })).status, 400);
+  const ok = await post({ kind: 'shell', input: 'id', service: 'app' }, fit({ site: OTHER_SITE }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, output: 'ran' });
+  // The site comes from the signed token, never from the request body.
+  const spoof = await post({ kind: 'sql', input: 'select 1', siteId: SITE }, fit({ site: OTHER_SITE }));
+  assert.equal(spoof.status, 200);
+  assert.deepEqual(consoled, [[OTHER_SITE, 'shell', 'id', 'app'], [OTHER_SITE, 'sql', 'select 1', 'db']]);
 });

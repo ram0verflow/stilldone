@@ -20,8 +20,9 @@ Helper scripts in `/sandbox/bin` (mounted read-only into both containers):
 
 ## Isolation
 
-- Each site has its own Docker network created with `--internal`: no route to the internet and none to other sites. The integration tests check both.
-- Containers run with `--memory 512m --cpus 0.5 --pids-limit 256 --security-opt no-new-privileges`; the app container is also `--read-only`.
+- Each site has its own Docker network created with `--internal`: no route to the internet and none to other sites. The integration tests check both, including from the console.
+- Every container runs as uid 70 (not root) with `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only root file system, `--memory 512m` (no swap), `--cpus 0.5` and `--pids-limit 256`. The database's writable places are capped in-memory disks (`/var/lib/postgresql`, `/backups`, `/tmp`).
+- On the public host, set `SANDBOX_RUNTIME=runsc` to run sandboxes under gVisor, which puts a user-space kernel between judge commands and the host.
 - The service reaches sandboxes by container IP, so it must run on the same Docker host.
 - Sandboxes expire 6 hours after the site last used Still Done and are wiped; contracts on a wiped sandbox stop being checked so tickets don't "break" when a demo ends. A restart of the service picks running sandboxes back up.
 
@@ -37,11 +38,17 @@ Run from the issue panel (`/panel/act`) or `SandboxManager.act()`:
 | `delete-backup` / `take-backup` | the latest backup |
 | `revoke-app-login` / `restore-app-login` | the app's database login (app `/health` goes 503) |
 | `upgrade-db` | dump-and-restore upgrade to Postgres 16 under the same name; takes a fresh backup (~4 s) |
+| `delete-orders` | deletes the 100 newest orders |
+| `pause-db` / `unpause-db` | freezes the database process |
+| `read-only-db` / `writable-db` | `default_transaction_read_only` on or off |
+| `fill-db-disk` / `free-db-disk` | fills the database's 256 MB disk, so writes fail |
 
-Only these named actions exist; there is no free-form command path from Jira into a sandbox.
+## The console
+
+Judges can also act as the sandbox's admin: `/panel/console` runs their own SQL (as the database owner) or a shell command in `db` or `app`. The site always comes from the signed Forge token, never from the request. Input is capped at 4000 characters, output at 8000, and each run at 30 s; the isolation above is the real boundary.
 
 ## Not built yet
 
-- A web terminal into the sandbox ("judge gets sysadmin access").
+- An interactive terminal (the console runs one command or SQL batch at a time).
 - Custom sandboxes (judge brings their own service).
 - Repair: the fixer is report-only. The plan is a Bitbucket PR + Pipelines on a per-judge branch.

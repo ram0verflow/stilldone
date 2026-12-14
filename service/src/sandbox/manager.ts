@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 import type { TargetResolver } from '../contract/runners.js';
 
 const BIN_DIR = fileURLToPath(new URL('../../sandbox/bin', import.meta.url));
+/** The postgres user in the alpine images. */
+const PG_UID = '70';
+/** In-memory disk for the database; "fill the disk" fills this. */
+const DB_DISK = '256m';
 
 export interface SandboxOptions {
   /** Image the database starts on. Postgres 14 by default, so "upgrade to 16" is real work. */
@@ -19,6 +23,8 @@ export interface SandboxOptions {
   cpus?: string;
   /** Kept for deployments that publish ports; local setups use container IPs. */
   host?: string;
+  /** Container runtime, e.g. "runsc" for gVisor on the public host. Empty uses Docker's default. */
+  runtime?: string;
   docker?: (args: string[], timeoutMs?: number) => Promise<string>;
   now?: () => number;
 }
@@ -37,7 +43,19 @@ export const ACTIONS = {
   'revoke-app-login': 'Revoke the app user\'s login',
   'restore-app-login': 'Restore the app user\'s login',
   'upgrade-db': 'Upgrade the database to Postgres 16',
+  'delete-orders': 'Delete the 100 newest orders',
+  'pause-db': 'Freeze the database',
+  'unpause-db': 'Unfreeze the database',
+  'read-only-db': 'Make the database read-only',
+  'writable-db': 'Make the database writable again',
+  'fill-db-disk': "Fill the database's disk",
+  'free-db-disk': "Free the database's disk",
 } as const;
+
+/** The free-form console: real admin access, but only inside the site's own sandbox. */
+export type ConsoleKind = 'sql' | 'shell';
+export const CONSOLE_LIMITS = { inputChars: 4000, outputChars: 8000, timeoutMs: 30_000 } as const;
+
 export type ActionName = keyof typeof ACTIONS;
 
 function defaultDocker(args: string[], timeoutMs = 120_000): Promise<string> {
@@ -66,6 +84,7 @@ export class SandboxManager {
       memory: '512m',
       cpus: '0.5',
       host: '127.0.0.1',
+      runtime: process.env.SANDBOX_RUNTIME ?? '',
       docker: defaultDocker,
       now: () => Date.now(),
       ...o,
@@ -96,24 +115,48 @@ export class SandboxManager {
       await d(['network', 'create', '--internal', '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`, `${px}-net`]).catch((e: Error) => {
         if (!/already exists/.test(e.message)) throw e;
       });
-      const common = [
-        '--network', `${px}-net`, '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`,
-        '--memory', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
-        '--security-opt', 'no-new-privileges', '--restart', 'no',
-        '-v', `${BIN_DIR}:/sandbox/bin:ro`,
-      ];
-      await d(['run', '-d', '--name', `${px}-db`, '--network-alias', 'db', ...common,
-        '-e', 'POSTGRES_PASSWORD=sandbox', this.o.image]);
+      await d(['run', '-d', '--name', `${px}-db`, '--network-alias', 'db', ...this.dbFlags(siteId), this.o.image]);
       await this.waitForDb(px);
       await d(['exec', `${px}-db`, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', '/sandbox/bin/seed.sql']);
       await d(['exec', `${px}-db`, '/sandbox/bin/backup']);
-      await d(['run', '-d', '--name', `${px}-app`, '--network-alias', 'app', ...common, '--read-only', '--tmpfs', '/tmp',
+      await d(['run', '-d', '--name', `${px}-app`, '--network-alias', 'app', ...this.lockedDown(siteId), '--tmpfs', '/tmp:rw,size=16m',
         '-e', 'PGPASSWORD=app', '--entrypoint', 'nc', this.o.image, '-lk', '-p', '8080', '-e', '/sandbox/bin/http-handler']);
     }
     await d(['container', 'update', '--restart', 'no', `${px}-db`]).catch(() => {});
     const info: SandboxInfo = { siteId, prefix: px, dbIp: await this.ip(`${px}-db`), appIp: await this.ip(`${px}-app`), expiresAt };
     this.cache.set(siteId, info);
     return info;
+  }
+
+  /**
+   * Flags every sandbox container gets: its site's internal network, resource
+   * caps, no Linux capabilities, no privilege gain, a read-only root file
+   * system and a non-root user (uid 70, "postgres" in the alpine images).
+   */
+  private lockedDown(siteId: string): string[] {
+    const px = prefixFor(siteId);
+    const f = [
+      '--network', `${px}-net`, '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`,
+      '--memory', this.o.memory, '--memory-swap', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
+      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--user', `${PG_UID}:${PG_UID}`,
+      '--restart', 'no', '-v', `${BIN_DIR}:/sandbox/bin:ro`,
+    ];
+    if (this.o.runtime) f.push('--runtime', this.o.runtime);
+    return f;
+  }
+
+  /** The database's writable places live in memory, capped, owned by its user. */
+  private dbFlags(siteId: string): string[] {
+    const own = `uid=${PG_UID},gid=${PG_UID}`;
+    return [
+      ...this.lockedDown(siteId),
+      '--tmpfs', `/var/lib/postgresql:rw,size=${DB_DISK},${own},mode=0700`,
+      '--tmpfs', `/var/lib/postgresql/data:rw,size=${DB_DISK},${own},mode=0700`,
+      '--tmpfs', `/var/run/postgresql:rw,size=8m,${own}`,
+      '--tmpfs', `/backups:rw,size=64m,${own}`,
+      '--tmpfs', '/tmp:rw,size=32m,mode=1777',
+      '-e', 'POSTGRES_PASSWORD=sandbox', '-e', 'PGDATA=/var/lib/postgresql/data/pgdata',
+    ];
   }
 
   private async waitForDb(px: string): Promise<void> {
@@ -162,12 +205,41 @@ export class SandboxManager {
       case 'revoke-app-login': await sql('ALTER ROLE app NOLOGIN'); break;
       case 'restore-app-login': await sql('ALTER ROLE app LOGIN'); break;
       case 'upgrade-db': await this.upgradeDb(siteId); break;
+      case 'delete-orders': await sql('DELETE FROM orders WHERE id IN (SELECT id FROM orders ORDER BY id DESC LIMIT 100)'); break;
+      case 'pause-db': await d(['pause', `${px}-db`]); break;
+      case 'unpause-db': await d(['unpause', `${px}-db`]); break;
+      case 'read-only-db': await sql('ALTER SYSTEM SET default_transaction_read_only = on'); await sql('SELECT pg_reload_conf()'); break;
+      case 'writable-db': await sql('ALTER SYSTEM RESET default_transaction_read_only'); await sql('SELECT pg_reload_conf()'); break;
+      case 'fill-db-disk': await d(['exec', `${px}-db`, 'sh', '-c', 'dd if=/dev/zero of=$PGDATA/fill.bin bs=1M count=1024 2>/dev/null; true']); break;
+      case 'free-db-disk': await d(['exec', `${px}-db`, 'sh', '-c', 'rm -f $PGDATA/fill.bin']); break;
     }
     if (action.startsWith('start-') || action === 'upgrade-db') {
       const cur = this.cache.get(siteId);
       if (cur) this.cache.set(siteId, { ...cur, dbIp: await this.ip(`${px}-db`), appIp: await this.ip(`${px}-app`) });
     }
     return ACTIONS[action];
+  }
+
+  /**
+   * Runs the judge's own SQL (as the database owner) or shell command inside
+   * their sandbox. The sandbox is the boundary: no internet, no other sites,
+   * no host access, capped resources. Input, output and time are capped too.
+   */
+  async console(siteId: string, kind: ConsoleKind, input: string, service: 'db' | 'app' = 'db'): Promise<{ ok: boolean; output: string }> {
+    if (!input.trim()) throw new Error('nothing to run');
+    if (input.length > CONSOLE_LIMITS.inputChars) throw new Error(`input is over ${CONSOLE_LIMITS.inputChars} characters`);
+    if (service !== 'db' && service !== 'app') throw new Error('service must be db or app');
+    const px = prefixFor(siteId);
+    const args = kind === 'sql'
+      ? ['exec', '-i', `${px}-db`, 'psql', '-U', 'postgres', '-d', 'shop', '-v', 'ON_ERROR_STOP=1']
+      : ['exec', '-i', `${px}-${service}`, 'sh', '-s'];
+    return new Promise((resolve) => {
+      const p = execFile('docker', args, { timeout: CONSOLE_LIMITS.timeoutMs, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+        const output = [stdout, stderr].map((x) => x.trim()).filter(Boolean).join('\n').slice(0, CONSOLE_LIMITS.outputChars);
+        resolve({ ok: !err, output: output || (err ? 'failed with no output' : 'done') });
+      });
+      p.stdin?.end(input.endsWith('\n') ? input : `${input}\n`);
+    });
   }
 
   /**
@@ -183,11 +255,7 @@ export class SandboxManager {
     await d(['stop', '-t', '5', `${px}-db`]);
     await d(['rename', `${px}-db`, `${px}-db-old`]);
     await d(['network', 'disconnect', `${px}-net`, `${px}-db-old`]).catch(() => {});
-    await d(['run', '-d', '--name', `${px}-db`, '--network', `${px}-net`, '--network-alias', 'db',
-      '--label', 'stilldone=1', '--label', `stilldone.site=${siteId}`,
-      '--memory', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
-      '--security-opt', 'no-new-privileges', '--restart', 'no',
-      '-v', `${BIN_DIR}:/sandbox/bin:ro`, '-e', 'POSTGRES_PASSWORD=sandbox', this.o.upgradeImage]);
+    await d(['run', '-d', '--name', `${px}-db`, '--network-alias', 'db', ...this.dbFlags(siteId), this.o.upgradeImage]);
     await this.waitForDb(px);
     await this.load(`${px}-db`, dump);
     await d(['exec', `${px}-db`, '/sandbox/bin/backup']);

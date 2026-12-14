@@ -21,7 +21,12 @@ export interface ServerDeps {
   /** Called before each agent request, e.g. to make sure the site's sandbox is up. */
   onActivity?: (cloudId: string) => void | Promise<void>;
   /** The site's sandbox, for the issue panel's "break it" menu. */
-  sandbox?: { act(siteId: string, action: string): Promise<string>; actions: Record<string, string> };
+  sandbox?: {
+    act(siteId: string, action: string): Promise<string>;
+    actions: Record<string, string>;
+    /** Free-form SQL or shell inside the caller's own sandbox. */
+    console?(siteId: string, kind: 'sql' | 'shell', input: string, service: 'db' | 'app'): Promise<{ ok: boolean; output: string }>;
+  };
   clock?: () => Date;
 }
 
@@ -120,6 +125,20 @@ export function createServer(d: ServerDeps): http.Server {
         if (!d.sandbox || typeof action !== 'string' || !Object.hasOwn(d.sandbox.actions, action)) return send(res, 400, { error: 'unknown action' });
         const done = await d.sandbox.act(cloudId, action);
         return send(res, 200, { ok: true, done });
+      }
+
+      if (path === '/panel/console') {
+        const { cloudId } = await authed(req);
+        const { kind, input, service = 'db' } = await readJson<{ kind?: string; input?: string; service?: string }>(req);
+        if (!d.sandbox?.console) return send(res, 404, { error: 'console not available' });
+        if ((kind !== 'sql' && kind !== 'shell') || typeof input !== 'string' || (service !== 'db' && service !== 'app')) {
+          return send(res, 400, { error: 'kind must be sql or shell, service db or app, and input text' });
+        }
+        try {
+          return send(res, 200, await d.sandbox.console(cloudId, kind, input, service));
+        } catch (e) {
+          return send(res, 400, { error: e instanceof Error ? e.message : 'console failed' });
+        }
       }
 
       if (path === '/atlassian/tick') {
