@@ -203,7 +203,7 @@ export class SandboxManager {
       if (!/already exists/.test(e.message)) throw e;
     });
     if (snap.db.state === 'missing') {
-      await d(['run', '-d', '--name', `${px}-db`, '--network-alias', 'db', ...this.dbFlags(siteId, imageMajor(this.o.image)), this.o.image]);
+      await this.run(`${px}-db`, ['--network-alias', 'db', ...this.dbFlags(siteId, imageMajor(this.o.image)), this.o.image]);
       await this.waitForDb(px);
       if (!(await this.seeded(px))) {
         await d(['exec', `${px}-db`, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-q', '-f', '/sandbox/bin/seed.sql']);
@@ -211,10 +211,32 @@ export class SandboxManager {
       }
     }
     if (snap.app.state === 'missing') {
-      await d(['run', '-d', '--name', `${px}-app`, '--network-alias', 'app', ...this.lockedDown(siteId), '--tmpfs', '/tmp:rw,size=16m',
+      await this.run(`${px}-app`, ['--network-alias', 'app', ...this.lockedDown(siteId), '--tmpfs', '/tmp:rw,size=16m',
         // The app serves one request at a time, so a request stuck on a frozen
         // database must give up quickly instead of holding up the next one.
         '-e', 'PGPASSWORD=app', '-e', 'PGCONNECT_TIMEOUT=3', '--entrypoint', 'nc', this.o.image, '-lk', '-p', '8080', '-e', '/sandbox/bin/http-handler']);
+    }
+  }
+
+  /**
+   * `docker run -d --name <name>` for a container the snapshot found missing.
+   * A container can still hold the name: one left by an older version of the
+   * service without our label, or one a timed-out `docker run` was still
+   * creating. It is ours (sd-<hash>), and its data lives on the named volume,
+   * so it is removed and the run retried once. The image is pulled first with
+   * a long timeout, so a slow pull can't time out `docker run` half way.
+   */
+  private async run(name: string, args: string[]): Promise<void> {
+    const d = this.o.docker;
+    const image = args.find((a) => a === this.o.image || a === this.o.upgradeImage);
+    if (image) await d(['image', 'inspect', image], { timeoutMs: 10_000 }).catch(() => d(['pull', image], { timeoutMs: 600_000 }));
+    const go = () => d(['run', '-d', '--name', name, ...args], { timeoutMs: 180_000 });
+    try {
+      await go();
+    } catch (e) {
+      if (!/already in use|Conflict/i.test((e as Error).message)) throw e;
+      await d(['rm', '-f', name]);
+      await go();
     }
   }
 
@@ -265,8 +287,15 @@ export class SandboxManager {
   /** The state and address of the site's containers, in two docker calls. */
   async snapshot(siteId: string): Promise<SandboxSnapshot> {
     const px = prefixFor(siteId);
-    const out = await this.o.docker(['ps', '-a', '--filter', `label=${LABEL}=${px}`, '--format', '{{.Names}}'], { timeoutMs: 10_000 });
-    const names = out.split('\n').map((x) => x.trim()).filter((x) => x === `${px}-db` || x === `${px}-app`);
+    // By name, not label: a leftover without our label still holds the name.
+    const out = await this.o.docker(['ps', '-a', '--filter', `name=${px}-`, '--format', '{{.Names}}\t{{.Label "' + LABEL + '"}}'], { timeoutMs: 10_000 });
+    const names: string[] = [];
+    for (const line of out.split('\n')) {
+      const [name = '', label = ''] = line.trim().split('\t');
+      if (name !== `${px}-db` && name !== `${px}-app`) continue;
+      // An unlabeled leftover counts as missing; create() replaces it.
+      if (label === px) names.push(name);
+    }
     const missing: ServiceState = { state: 'missing', ip: '' };
     const snap: SandboxSnapshot = { db: missing, app: missing };
     if (!names.length) return snap;
