@@ -1,0 +1,25 @@
+{
+  "name": "stilldone-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Remote service for Still Done: keeps Jira outcomes true against real systems.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --import tsx --test-reporter=spec \"test/**/*.test.ts\"",
+    "test:unit": "node --test --import tsx --test-reporter=spec test/unit/*.test.ts"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  }
+}
