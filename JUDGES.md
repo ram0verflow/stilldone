@@ -2,7 +2,16 @@
 
 **Done should stay done.** You assign a Jira work item to Still Done. It turns the work item's text into checks of the real outcome, closes the item only when they pass, and then keeps checking. If the outcome stops being true, it reopens the item with evidence. When it holds again, it closes it with receipts. Epics and other parent items roll up their children.
 
-Every site gets its own small practice system, a Postgres database and a web app, so you can break things and watch Jira react. It takes about 15 minutes from install to seeing a work item reopen.
+Every site gets its own small practice system, a Postgres database and a web app, so you can break things and watch Jira react. The quick test below takes about 2 minutes once the app is installed; the full walkthrough after it takes about 15.
+
+## Quick test (2 minutes after install)
+
+1. Create a work item with the summary **Upgrade the shop database to Postgres 16** and the description **Upgrade Postgres to 16 and keep every order. The shop API health endpoint answers within 300 ms.**
+2. Assign it to **Still Done**. Reply **`approve`** to its draft. It answers "Not true yet": your practice database runs Postgres 14.
+3. Open the work item's **Still Done** panel (apps icon next to the title) and click **Upgrade the database to Postgres 16**. In a minute or two the work item moves to **Done**, with a comment listing what each check saw.
+4. Click **Stop the app** in the panel. Within about a minute the work item reopens, with a comment saying what stopped being true. Click **Start the app** and it closes again.
+
+Steps 1–2 need the app installed (below) and Rovo on your site.
 
 ## What you need
 
