@@ -95,6 +95,8 @@ function App() {
   const [loadError, setLoadError] = useState();
   const [notice, setNotice] = useState();
   const [busy, setBusy] = useState('');
+  // null: follow the default (open when this work item's checks run in the sandbox).
+  const [sandboxOpen, setSandboxOpen] = useState(null);
 
   const load = async () => {
     try { setData(await call('/panel/issue')); setLoadError(undefined); } catch (e) { setLoadError(String(e.message ?? e)); }
@@ -161,6 +163,9 @@ function App() {
     );
   }
 
+  const SANDBOX_KINDS = ['http', 'sql', 'exec'];
+  const usesSandbox = data.contracts.some((x) => x.contract.checks.some((c) => SANDBOX_KINDS.includes(c.kind)));
+  const showSandbox = sandboxOpen ?? (usesSandbox || !!data.running || !!busy);
   const known = new Set(GROUPS.flatMap(([, keys]) => keys));
   const groups = [...GROUPS, ['Other', Object.keys(data.actions).filter((k) => !known.has(k))]]
     .map(([title, keys]) => [title, keys.filter((k) => data.actions[k])])
@@ -179,25 +184,31 @@ function App() {
         )}
         <Button spacing="compact" appearance="subtle" isDisabled={!!busy} onClick={load}>Refresh</Button>
       </Inline>
-      <Box>
-        <Heading size="xsmall">Your sandbox</Heading>
-        <Text>Break or fix the sandbox these checks run against, then watch the contract react.</Text>
-      </Box>
-      {notice && <SectionMessage appearance={notice.appearance}><Text>{notice.text}</Text></SectionMessage>}
-      {!notice && data.running && (
-        <SectionMessage appearance="information"><Text>{data.actions[data.running.action] ?? data.running.action} is running (started {ago(data.running.startedAt)}).</Text></SectionMessage>
-      )}
-      {groups.map(([title, keys]) => (
-        <Stack key={title} space="space.050">
-          <Text>{title}</Text>
-          <Inline space="space.100" rowSpace="space.100" shouldWrap>
-            {keys.map((key) => (
-              <LoadingButton key={key} spacing="compact" isDisabled={(!!busy && busy !== key) || (!busy && !!data.running)} isLoading={busy === key} onClick={() => act(key)}>{data.actions[key]}</LoadingButton>
-            ))}
-          </Inline>
+      <Inline space="space.100" alignBlock="center" spread="space-between">
+        <Heading size="xsmall">Practice sandbox</Heading>
+        <Button spacing="compact" appearance="subtle" onClick={() => setSandboxOpen(!showSandbox)}>{showSandbox ? 'Hide' : 'Show'}</Button>
+      </Inline>
+      {!showSandbox && <Text size="small" color="color.text.subtle">A small database and app for trying Still Done: break and fix them, and watch work items react.</Text>}
+      {showSandbox && (
+        <Stack space="space.150">
+          <Text>Break or fix the sandbox these checks run against, then watch the contract react.</Text>
+          {notice && <SectionMessage appearance={notice.appearance}><Text>{notice.text}</Text></SectionMessage>}
+          {!notice && data.running && (
+            <SectionMessage appearance="information"><Text>{data.actions[data.running.action] ?? data.running.action} is running (started {ago(data.running.startedAt)}).</Text></SectionMessage>
+          )}
+          {groups.map(([title, keys]) => (
+            <Stack key={title} space="space.050">
+              <Text>{title}</Text>
+              <Inline space="space.100" rowSpace="space.100" shouldWrap>
+                {keys.map((key) => (
+                  <LoadingButton key={key} spacing="compact" isDisabled={(!!busy && busy !== key) || (!busy && !!data.running)} isLoading={busy === key} onClick={() => act(key)}>{data.actions[key]}</LoadingButton>
+                ))}
+              </Inline>
+            </Stack>
+          ))}
+          {data.console && <Console />}
         </Stack>
-      ))}
-      {data.console && <Console />}
+      )}
     </Stack>
   );
 }

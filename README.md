@@ -1,21 +1,35 @@
 # Still Done
 
-A remote agent for Jira (Atlassian Codegeist 2026). **The ticket is a controller for its outcome**: when a work item is assigned to Still Done it drafts an *outcome contract* (checks that prove the work is done), the person approves it, Still Done verifies it, and then keeps re-checking after Done. If the outcome stops being true, the work item reopens itself with evidence; when it holds again, it closes with evidence. Checks are deterministic; no AI runs in the loop.
+A Rovo agent for Jira (Atlassian Codegeist 2026). **Done should stay done.** Assign a work item to Still Done and it drafts an *outcome contract*: checks, taken from the work item's own words, that prove the work is done. A person approves it, Still Done checks it, moves the work item to Done only when every check passes, and keeps checking afterwards. If the outcome stops being true, the work item reopens itself with evidence; when it holds again, it closes with evidence. Epics and other parents roll up: a parent is done only while every child is done and still holds. Checks are deterministic: the drafter matches the text against a fixed catalogue, and no AI decides whether something holds.
+
+For judges: [JUDGES.md](JUDGES.md) has the install link, a 2-minute quick test and a full walkthrough.
 
 ```
 Jira ──A2A JSON-RPC (FIT-signed)──▶ service ──▶ agent ──▶ contracts (SQLite)
-                                        │                   ▲
-       any request with a system token ─┴─▶ outbox ─Jira REST┘ reconciler ──▶ per-site sandbox (Docker)
+Rovo chat ──actions (FIT, as the user)──▶ │                   ▲
+       any request with a system token ─┴─▶ outbox ─Jira REST┘ reconciler ──▶ checks
 ```
+
+## What it can check
+
+| Where | Checks | Works on a real site today |
+|---|---|---|
+| Jira itself | every child of a parent is done and its own outcome holds; no open linked bugs | yes |
+| Public web addresses | an https address answers a status, within a time, showing a text (SSRF-guarded: public addresses only, pinned DNS, no redirects) | yes |
+| A person | a sign-off that expires after N days | yes |
+| The site's practice sandbox | Postgres version, table row counts kept, an endpoint answers in time, the latest backup restores | yes, for trying Still Done safely |
+| A team's private systems | the same SQL, HTTP and command checks against an internal database or service | **not built**: needs a small runner inside the team's network that runs the same check contract and reports back; the check runners take their targets through one interface (`TargetResolver` in `src/contract/runners.ts`), so that runner is the missing piece, not a redesign |
 
 ## Layout
 
 - `service/` the remote service (Node 22, TypeScript, no framework, one SQLite database)
-  - `src/contract/` contracts, check runners (http / sql / exec / attestation), reconciler (per-contract lock, suspect → broken confirmation, inconclusive when the sandbox is gone)
+  - `src/contract/` contracts, check runners (sandbox http / sql / exec, public https in `public.ts`, Jira roll-up, attestation), reconciler (per-contract and per-site locks, suspect → broken confirmation, inconclusive when a target is gone)
   - `src/agent/` draft → approve → verify; the check catalogue drafter (`drafter.ts`, `facts.ts`); evidence text
   - `src/a2a/` A2A JSON-RPC: SendMessage, GetTask, CancelTask; tasks and contexts
   - `src/auth/fit.ts` Forge Invocation Token verification (RS256 via JWKS, node:crypto only)
-  - `src/jira/` outbox (leases, per-work-item order, retries) + Jira REST client
+  - `src/jira/` outbox (leases, per-work-item order, retries, sent at once while a system token is valid) + Jira REST client
+  - `src/rovo/` the Ask Still Done actions, reading Jira as the asking user
+  - `src/legal.ts` the privacy, terms and support pages
   - `src/sandbox/` per-site sandbox manager; `sandbox/bin/` scripts inside it
   - `scripts/demo.ts` the whole loop on one machine, no Jira needed
 - `forge/` the Forge app manifest and issue panel
@@ -27,11 +41,11 @@ Jira ──A2A JSON-RPC (FIT-signed)──▶ service ──▶ agent ──▶ 
 ```
 cd service
 npm install
-npm test            # 77 tests: unit + integration (integration needs Docker on Linux; the container-IP tests skip on macOS)
+npm test            # unit + integration tests (integration needs Docker on Linux; the container-IP tests skip on macOS)
 npm run demo        # sandbox, three work items, breaks, the reopen/close comments
 FORGE_APP_ID=ari:cloud:ecosystem::app/<id> npm start   # 127.0.0.1:8080; Forge needs it behind public HTTPS
 ```
 
 ## Deploy
 
-From a laptop with the repo: `SSH_KEY=~/.ssh/stilldone.pem bash scripts/deploy.sh ubuntu@<server-ip>` copies the committed code and runs `scripts/setup-server.sh` there (Docker, gVisor, Node 22, Caddy with an sslip.io HTTPS name, the sandbox firewall, and the systemd service). Then, in `forge/`: `forge deploy` and `forge install --demo-site`.
+From a laptop with the repo: `SSH_KEY=~/.ssh/stilldone.pem bash scripts/deploy.sh ubuntu@<server-ip>` copies the committed code and runs `scripts/setup-server.sh` there (Docker, gVisor, Node 22, Caddy with an sslip.io HTTPS name, the sandbox firewall, and the systemd service). Then, in `forge/`: `forge deploy -e production`, and share the app with an installation link from the developer console (Distribution).

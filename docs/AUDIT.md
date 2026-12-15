@@ -79,8 +79,13 @@ No `forbidden:` lines. `/atlassian/installed` and `/atlassian/uninstall` were no
 
 ## Still open
 
-- The route checks are confirmed for the four shapes above; the install and uninstall triggers' shapes are still unverified live.
-- Jira's chat shows a declined draft (`TASK_STATE_REJECTED`) and a failed one as "Still Done is paused".
-- Panel and draft text only reach Jira through the outbox on a request that carries a system token (the 5-minute tick or an agent call), so a close after a panel action can take up to 5 minutes.
 - The service user is in the `docker` group, which is root-equivalent. A Docker socket proxy or rootless Docker would narrow that.
 - The repair step (Bitbucket PR + Pipelines) isn't built; broken outcomes are reported for a person to fix.
+- Checks reach the site's practice sandbox, public https addresses and Jira itself. A team's private systems (an internal database or service) need a runner inside their network, which isn't built.
+
+## Resolved since
+
+- Install and uninstall triggers: verified live (`core:trigger:installed-trigger` brings a system token; `core:preUninstall:uninstall-trigger` purges the site's data and sandbox within about 30 s).
+- Backend routes take calls only from the module that owns them (`ROUTE_OWNERS` in `server.ts`), and the panel takes the work item only from the signed token.
+- A declined draft ends COMPLETED, so Jira no longer shows it as "paused".
+- Jira updates go out as soon as they're queued, with the site's last system token while it is valid (about 3 h), instead of waiting for the 5-minute tick.

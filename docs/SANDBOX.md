@@ -22,10 +22,10 @@ Helper scripts in `/sandbox/bin` (mounted read-only):
 ## Isolation
 
 - **Network:** each site has its own Docker network created with `--internal`: no route to the internet and none to other sites. Its bridge is named `sdb<hash>`, and `scripts/sandbox-firewall.sh` (installed as a boot-time service by `setup-server.sh`) drops everything a sandbox sends to the host itself. Replies to connections the host opened, which are our checks, still pass. The service listens on 127.0.0.1 only, behind Caddy.
-- **Containers:** every container runs as uid 70 (not root) with `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only root file system, `--memory 512m` (no swap), `--cpus 0.5` and `--pids-limit 256`.
+- **Containers:** every container runs as uid 70 (not root) with `--cap-drop ALL`, `--security-opt no-new-privileges`, a read-only root file system, `--memory 512m` (no swap), `--cpus 1` and `--pids-limit 256`.
 - **gVisor:** on the public host, `SANDBOX_RUNTIME=runsc` runs sandboxes under gVisor. The free-form console is **off** unless it does.
 - **Restarts:** containers use `--restart unless-stopped`. After a Docker or host restart, Docker brings back what was running, but not what a judge stopped.
-- **Capacity:** at most `MAX_SANDBOXES` (default 20) exist at once and two are created at a time. A site that hasn't used Still Done for 6 hours has its sandbox wiped (last use is stored in the database, so restarts don't reset it).
+- **Capacity:** at most `MAX_SANDBOXES` (default 20; the server sets 24) exist at once and two are created at a time. A site that hasn't used Still Done for `SANDBOX_TTL_HOURS` (72 by default, so a judge's sandbox survives a weekend) has its sandbox wiped (last use is stored in the database, so restarts don't reset it).
 
 ## When a check can't tell
 

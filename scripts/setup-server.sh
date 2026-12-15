@@ -85,6 +85,7 @@ Environment=DATA_DIR=$DATA
 Environment=PORT=8080
 Environment=SANDBOX_RUNTIME=$RUNTIME
 Environment=SANDBOX_TTL_HOURS=72
+Environment=SUPPORT_CONTACT=${SUPPORT_CONTACT:-mabhirama06@hotmail.com}
 Environment=MAX_SANDBOXES=24
 # Local overrides (capacity, TTL) without a redeploy; optional.
 EnvironmentFile=-/etc/stilldone/stilldone.env

@@ -8,7 +8,7 @@ Every site gets its own small practice system, a Postgres database and a web app
 
 1. Create a work item with the summary **Upgrade the shop database to Postgres 16** and the description **Upgrade Postgres to 16 and keep every order. The shop API health endpoint answers within 300 ms.**
 2. Assign it to **Still Done**. Reply **`approve`** to its draft. It answers "Not true yet": your practice database runs Postgres 14.
-3. Open the work item's **Still Done** panel (apps icon next to the title) and click **Upgrade the database to Postgres 16**. In a minute or two the work item moves to **Done**, with a comment listing what each check saw.
+3. Open the work item's **Still Done** panel (apps icon next to the title) and, under **Practice sandbox**, click **Upgrade the database to Postgres 16**. In a minute or two the work item moves to **Done**, with a comment listing what each check saw.
 4. Click **Stop the app** in the panel. Within about a minute the work item reopens, with a comment saying what stopped being true. Click **Start the app** and it closes again.
 
 Steps 1–2 need the app installed (below) and Rovo on your site.
@@ -38,7 +38,7 @@ Create a work item, for example a Task, with this summary and description:
 
 On the work item, click the **apps icon** next to the title and choose **Still Done**. The first time, the panel takes about 7–10 seconds to appear. That's Forge loading the app; after that it opens in about 2 seconds.
 
-The panel shows the work item's outcome contract, with each check's pass or fail and what it saw. Under **Your sandbox** are buttons to break and fix your practice system.
+The panel shows the work item's outcome contract, with each check's pass or fail and what it saw. Under **Practice sandbox** are buttons to break and fix your practice system (open by default once a contract checks it; **Show** opens it otherwise).
 
 ## 4. Assign the work item to Still Done
 
