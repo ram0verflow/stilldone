@@ -19,6 +19,9 @@ import { openDb } from './db.js';
 import { Outbox } from './jira/outbox.js';
 import { ACTIONS, BIN_DIR, CapacityError, SandboxManager, type ActionName } from './sandbox/manager.js';
 import { RovoActions } from './rovo/actions.js';
+import { JiraClient } from './jira/client.js';
+import { jiraView, SystemTokens } from './jira/view.js';
+import { TargetUnavailable, type TargetResolver } from './contract/runners.js';
 import { createServer } from './server.js';
 import { InstallationStore, sandboxUsage } from './tenants.js';
 
@@ -43,10 +46,35 @@ for (const f of readdirSync(BIN_DIR)) {
 }
 const sandboxes = new SandboxManager({ lastUsed: sandboxUsage(db), binDir });
 
+const tokens = new SystemTokens({ log: (l) => console.log(l) });
+const jiraFor = (siteId: string) => (token: string) => new JiraClient({ cloudId: siteId, token });
+
+/**
+ * Where a site's checks run: its sandbox for sandbox checks, Jira for Jira
+ * checks. A missing sandbox only makes sandbox checks inconclusive, so a
+ * contract of Jira checks alone needs no sandbox.
+ */
+const targetsFor = async (siteId: string): Promise<TargetResolver> => {
+  let sandbox: TargetResolver | undefined;
+  let why: unknown;
+  try { sandbox = await sandboxes.targets(siteId); } catch (e) { why = e; }
+  const missing = (): never => { throw why instanceof TargetUnavailable ? why : new TargetUnavailable(String(why)); };
+  return {
+    httpBase: (t) => (sandbox ? sandbox.httpBase(t) : missing()),
+    pgConfig: (t) => (sandbox ? sandbox.pgConfig(t) : missing()),
+    container: (t) => (sandbox ? sandbox.container(t) : missing()),
+    jira: () => jiraView(siteId, tokens, jiraFor(siteId)),
+    outcomeOf: (issueKey) => {
+      const c = contracts.forIssue(siteId, issueKey).find((x) => contracts.isActive(x.id));
+      return c ? contracts.status(c.id)?.state : undefined;
+    },
+  };
+};
+
 let agent: StillDoneAgent | undefined;
 const reconciler = new Reconciler({
   store: contracts,
-  targetsFor: (siteId) => sandboxes.targets(siteId),
+  targetsFor,
   onEvent: (e) => agent?.onContractEvent(e),
 });
 
@@ -62,6 +90,13 @@ agent = new StillDoneAgent({
   tasks, contracts, reconciler, outbox, facts,
   drafter: new CatalogueDrafter(),
   prepare: (siteId) => sandboxes.ensure(siteId),
+  workItem: async (siteId, issueKey) => {
+    const token = tokens.get(siteId);
+    if (!token) return undefined;
+    const jira = new JiraClient({ cloudId: siteId, token });
+    const [issue, kids] = await Promise.all([jira.issue(issueKey), jira.children(issueKey)]);
+    return { ...(issue?.type ? { issueType: issue.type } : {}), childCount: kids.length };
+  },
 });
 
 /** After a judge acts on the sandbox, re-check that site's contracts at once. */
@@ -86,6 +121,7 @@ const rovoFacts = async (siteId: string): Promise<SandboxFacts> => {
 const server = createServer({
   agent, installs, contracts, outbox, tasks,
   rovo: new RovoActions({ contracts, reconciler, facts: rovoFacts }),
+  tokens,
   verify: (h) => verifyFit(h, { appId, keys: jwksKeySource() }),
   onActivity: (cloudId) => {
     if (sandboxes.has(cloudId)) { sandboxes.touch(cloudId); return; }

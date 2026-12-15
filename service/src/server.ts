@@ -7,6 +7,7 @@ import type { ContractStore } from './contract/store.js';
 import { drainOutbox, JiraClient } from './jira/client.js';
 import type { Outbox } from './jira/outbox.js';
 import { NotVisible, ROVO_ACTIONS, type JiraReader, type RovoActions } from './rovo/actions.js';
+import type { SystemTokens } from './jira/view.js';
 import { cloudIdFromAri, type InstallationStore } from './tenants.js';
 
 /** The issue panel's module key in forge/manifest.yml. */
@@ -40,6 +41,8 @@ export interface ServerDeps {
   rovo?: RovoActions;
   /** Reads Jira as the user who asked (their x-forge-oauth-user token). */
   jiraAsUser?: (cloudId: string, userToken: string) => JiraReader;
+  /** Latest app system token per site, in memory, for checks that read Jira. */
+  tokens?: SystemTokens;
   clock?: () => Date;
   log?: (line: string) => void;
   /**
@@ -136,7 +139,10 @@ export function createServer(d: ServerDeps): http.Server {
     }
     d.onActivity?.(cloudId);
     const system = req.headers['x-forge-oauth-system'];
-    if (typeof system === 'string' && system) drain(cloudId, system);
+    if (typeof system === 'string' && system) {
+      d.tokens?.put(cloudId, system);
+      drain(cloudId, system);
+    }
     return { claims, cloudId };
   };
 

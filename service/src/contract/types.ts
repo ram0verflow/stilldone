@@ -54,7 +54,22 @@ export interface AttestationCheck extends CheckBase {
   validForDays: number;
 }
 
-export type Check = HttpCheck | SqlCheck | ExecCheck | AttestationCheck;
+/**
+ * A fact about the work item in Jira, from a fixed set of probes. Nothing a
+ * work item says becomes JQL: only its (validated) key is used.
+ */
+export interface JiraCheck extends CheckBase {
+  kind: 'jira';
+  /**
+   * children-done: every child work item is done, and a child that has its
+   * own Still Done contract also holds (the roll-up).
+   * no-open-linked-bugs: no linked Bug is still open.
+   */
+  probe: 'children-done' | 'no-open-linked-bugs';
+  issueKey: string;
+}
+
+export type Check = HttpCheck | SqlCheck | ExecCheck | AttestationCheck | JiraCheck;
 
 export interface Contract {
   id: string;

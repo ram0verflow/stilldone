@@ -58,6 +58,22 @@ export class JiraClient {
     return { id: r.id ?? '', key: r.key, summary: r.fields?.summary ?? '', description: adfText(r.fields?.description).trim(), type: r.fields?.issuetype?.name ?? '' };
   }
 
+  /** A work item's children (Epic → stories, Initiative → epics), with whether each is done. */
+  async children(issueKey: string): Promise<{ key: string; status: string; done: boolean }[]> {
+    return this.search(`parent = ${safeKey(issueKey)} ORDER BY key`);
+  }
+
+  /** Bugs linked to a work item that aren't done. */
+  async openLinkedBugs(issueKey: string): Promise<{ key: string; status: string }[]> {
+    return this.search(`issue in linkedIssues("${safeKey(issueKey)}") AND issuetype = Bug AND statusCategory != Done ORDER BY key`);
+  }
+
+  private async search(jql: string): Promise<{ key: string; status: string; done: boolean }[]> {
+    const r = (await this.call('POST', '/rest/api/3/search/jql', { jql, fields: ['status'], maxResults: 100 })) as
+      { issues?: { key: string; fields?: { status?: { name?: string; statusCategory?: { key?: string } } } }[] } | undefined;
+    return (r?.issues ?? []).map((i) => ({ key: i.key, status: i.fields?.status?.name ?? 'unknown', done: i.fields?.status?.statusCategory?.key === 'done' }));
+  }
+
   /** Which of these work items this token's user can see. */
   async visible(issueKeys: string[]): Promise<Set<string>> {
     const seen = await Promise.all(issueKeys.slice(0, 50).map(async (k) => ((await this.issue(k)) ? k : undefined)));
@@ -111,6 +127,12 @@ export class JiraClient {
     await this.doTransition(issueKey, pick);
     return `Moved ${issueKey} from ${s.name} to ${pick.to.name}.`;
   }
+}
+
+/** Only a work item key ever goes into JQL. */
+function safeKey(k: string): string {
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(k)) throw new Error(`refused work item key ${JSON.stringify(k.slice(0, 40))}`);
+  return k;
 }
 
 /**

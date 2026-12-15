@@ -51,7 +51,7 @@ export class RovoActions {
   async propose(siteId: string, issueKey: string, request: string, jira: JiraReader) {
     const issue = await this.visibleIssue(issueKey, jira);
     const facts = await this.o.facts(siteId);
-    const { wanted, unwanted } = mentions([issue.summary, issue.description, request].join('\n'), facts);
+    const { wanted, unwanted } = mentions([issue.summary, issue.description, request].join('\n'), facts, { issueKey: issue.key, issueType: issue.type });
     const current = this.activeContract(siteId, issue.key);
     const base = {
       issueKey: issue.key, summary: issue.summary,

@@ -15,6 +15,12 @@ export async function readFacts(targets: TargetResolver): Promise<SandboxFacts> 
     await client.connect();
     const t = await client.query<{ name: string }>("select table_name as name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by 1");
     facts.tables = t.rows.map((r) => r.name).filter((n) => IDENT.test(n));
+    // Row counts, so "keep every order" can mean "at least as many as now".
+    facts.rowCounts = {};
+    for (const name of facts.tables.slice(0, 10)) {
+      const c = await client.query<{ n: string }>(`select count(*) as n from public."${name}"`);
+      facts.rowCounts[name] = Number(c.rows[0]?.n ?? 0);
+    }
     const v = await client.query<{ v: number }>("select current_setting('server_version_num')::int / 10000 as v");
     if (v.rows[0]) facts.pgMajor = Number(v.rows[0].v);
   } catch {

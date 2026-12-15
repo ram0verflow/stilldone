@@ -32,6 +32,8 @@ export interface AgentOptions {
   prepare: (siteId: string) => Promise<void>;
   /** What the site's sandbox has right now. */
   facts: (siteId: string) => Promise<SandboxFacts>;
+  /** The work item's type and child count from Jira, when a token is at hand. */
+  workItem?: (siteId: string, issueKey: string) => Promise<{ issueType?: string; childCount?: number } | undefined>;
   maxContractsPerSite?: number;
   clock?: () => Date;
 }
@@ -162,7 +164,8 @@ export class StillDoneAgent {
     try {
       await this.o.prepare(ctx.siteId);
       const facts = await this.o.facts(ctx.siteId);
-      const input = { siteId: ctx.siteId, issueKey: ctx.issueKey, summary: ctx.summary ?? ctx.issueKey, ...(ctx.description ? { description: ctx.description } : {}) };
+      const item = await this.o.workItem?.(ctx.siteId, ctx.issueKey).catch(() => undefined);
+      const input = { siteId: ctx.siteId, issueKey: ctx.issueKey, summary: ctx.summary ?? ctx.issueKey, ...(ctx.description ? { description: ctx.description } : {}), ...item };
       const draft = await this.o.drafter.draft(input, facts);
       const pending: Pending = {
         issueKey: ctx.issueKey, outcome: draft.outcome, intervalSec: draft.intervalSec,
@@ -317,7 +320,7 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   if (/^(?:sign[\s-]?off|attest(?:ed)?|a person (?:signs off|confirms))$/i.test(t)) {
     return { pending: { ...p, probes: [probes.signOff()] }, note: 'A person signs off on this one; the sign-off expires after 30 days.' };
   }
-  const m = mentions(t, facts);
+  const m = mentions(t, facts, { issueKey: p.issueKey });
   let next = p.probes.filter((x) => !m.unwanted.includes(x.check.id));
   const removedTitles = p.probes.filter((x) => m.unwanted.includes(x.check.id)).map((x) => `"${x.check.title}"`);
   const removed = p.probes.length - next.length;

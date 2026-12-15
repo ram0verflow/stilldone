@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import pg from 'pg';
 import { describe, satisfies } from './expect.js';
-import type { AttestationCheck, Check, Evidence, ExecCheck, HttpCheck, SqlCheck } from './types.js';
+import type { AttestationCheck, Check, Evidence, ExecCheck, HttpCheck, JiraCheck, SqlCheck } from './types.js';
 
 /**
  * Where a check's `target` lives. Sandboxes implement this per Jira site.
@@ -13,6 +13,16 @@ export interface TargetResolver {
   /** Must connect as a read-only role: checks never change what they check. */
   pgConfig(target: string): pg.ClientConfig;
   container(target: string): string;
+  /** Jira as the app sees it. Throws TargetUnavailable while no fresh token is at hand. */
+  jira?(): JiraView;
+  /** The state of another work item's active contract on the same site, for roll-up. */
+  outcomeOf?(issueKey: string): string | undefined;
+}
+
+/** What Jira checks read. */
+export interface JiraView {
+  children(issueKey: string): Promise<{ key: string; status: string; done: boolean }[]>;
+  openLinkedBugs(issueKey: string): Promise<{ key: string; status: string }[]>;
 }
 
 /** The thing to check against doesn't exist right now (no sandbox, Docker down). */
@@ -54,6 +64,7 @@ function dispatch(check: Check, t: TargetResolver, now: Date): Promise<Partial> 
     case 'sql': return runSql(check, t);
     case 'exec': return runExec(check, t);
     case 'attestation': return Promise.resolve(runAttestation(check, now));
+    case 'jira': return runJira(check, t);
   }
 }
 
@@ -63,6 +74,7 @@ function expectedText(check: Check): string {
     case 'sql': return describe(check.expect);
     case 'exec': return execExpected(check);
     case 'attestation': return `signed within the last ${check.validForDays} days`;
+    case 'jira': return jiraExpected(check);
   }
 }
 
@@ -180,6 +192,36 @@ function runAttestation(c: AttestationCheck, now: Date): Partial {
   const days = Math.floor(ageDays);
   const observed = `signed ${days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`}`;
   return { ok: ageDays <= c.validForDays, observed, expected };
+}
+
+function jiraExpected(c: JiraCheck): string {
+  return c.probe === 'children-done' ? 'every child done, and its own outcome holding' : 'no open linked bugs';
+}
+
+const OUTCOME_WORDS: Record<string, string> = { broken: 'broken', suspect: 'failing', repairing: 'being repaired', not_yet: 'not true yet' };
+
+async function runJira(c: JiraCheck, t: TargetResolver): Promise<Partial> {
+  if (!t.jira) throw new TargetUnavailable('Jira is not reachable from here');
+  const jira = t.jira();
+  const list = (xs: string[]) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ` and ${xs.length - 5} more` : ''}`;
+  if (c.probe === 'no-open-linked-bugs') {
+    const bugs = await jira.openLinkedBugs(c.issueKey);
+    return { ok: !bugs.length, observed: bugs.length ? `${bugs.length} open: ${list(bugs.map((b) => `${b.key} (${b.status})`))}` : 'no open linked bugs', expected: jiraExpected(c) };
+  }
+  const kids = await jira.children(c.issueKey);
+  if (!kids.length) return { ok: false, observed: `${c.issueKey} has no child work items`, expected: jiraExpected(c) };
+  const open = kids.filter((k) => !k.done).map((k) => `${k.key} (${k.status})`);
+  // The roll-up: a child that is Done in Jira but whose own outcome stopped
+  // holding doesn't count as done.
+  const notHolding = kids.filter((k) => k.done).flatMap((k) => {
+    const s = t.outcomeOf?.(k.key);
+    return s && OUTCOME_WORDS[s] ? [`${k.key} (outcome ${OUTCOME_WORDS[s]})`] : [];
+  });
+  const done = kids.length - open.length - notHolding.length;
+  const parts = [`${done} of ${kids.length} children done`];
+  if (open.length) parts.push(`open: ${list(open)}`);
+  if (notHolding.length) parts.push(`done but not holding: ${list(notHolding)}`);
+  return { ok: !open.length && !notHolding.length, observed: parts.join('; '), expected: jiraExpected(c) };
 }
 
 function clip(s: string, n = 200): string {

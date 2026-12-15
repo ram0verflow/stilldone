@@ -15,6 +15,10 @@ export interface DraftInput {
   issueKey: string;
   summary: string;
   description?: string;
+  /** From Jira when a token is at hand: Epic, Initiative, Story… */
+  issueType?: string;
+  /** How many child work items it has, when known. */
+  childCount?: number;
 }
 
 /** What the site's sandbox has right now, read before drafting. */
@@ -27,6 +31,15 @@ export interface SandboxFacts {
   pgMajor?: number;
   /** Whether the sandbox keeps backups that a restore check can test. */
   backups: boolean;
+  /** Rows per table right now, for "no rows lost" baselines. */
+  rowCounts?: Record<string, number>;
+}
+
+/** What is known about the work item itself. */
+export interface WorkItemFacts {
+  issueKey?: string;
+  issueType?: string;
+  childCount?: number;
 }
 
 export type Draft = Pick<Contract, 'outcome' | 'type' | 'checks' | 'intervalSec'> & {
@@ -41,11 +54,16 @@ export interface Drafter {
 /** Sandbox targets every template site has. See docs/SANDBOX.md. */
 export const TARGETS = { db: 'db', app: 'app' } as const;
 
+/** Wanting it fast without a number: a 500 ms starting point the person can change. */
+const FAST = /\b(fast|slow|latency|response times?|snappy|quick(?:ly)?)\b/i;
+const FAST_DEFAULT_MS = 500;
+
 /** Words that mean an outcome is about the app answering, mapped to the route that shows it. */
 const ROUTE_WORDS: [RegExp, string][] = [
   [/\b(health|healthy|uptime|available|availability|reachable|responding|outage)\b/i, '/health'],
   [/\b(api|app|service|site|server)\b[^.]*\b(answers?|respond|responds|is up|stays up|works?)\b/i, '/health'],
   [/\border\s*counts?\b|\bcount(?:ing)? (?:of )?orders\b/i, '/orders/count'],
+  [FAST, '/health'],
 ];
 /**
  * A clause that asks to leave something out: "don't check X", "no need to
@@ -54,6 +72,13 @@ const ROUTE_WORDS: [RegExp, string][] = [
  */
 const NEGATION = /\b(?:don'?t|do not|doesn'?t need to|no need to|never)\s+(?:\w+\s+){0,2}?(?:check|verify|test|monitor|watch|track|include|bother)\b|\b(?:skip|except|exclude|ignore|without)\b|\bnot\s+(?:the|that|this|any|table|endpoint|backups?)\b/i;
 const BACKUP = /\b(backups?|restor(?:e|es|ed|ing|able)|pg_dump|dumps?)\b/i;
+/** Words that mean rows must not be lost, so the check keeps today's count. */
+const LOSS = /\b(los[et]|losing|loss|keep|every|never|no\s+\w+\s+(?:is|are|get)\s+lost|all\s+(?:the\s+)?(?:orders|rows|data))\b/i;
+/** Words about the work under this one. */
+const HIERARCHY = /\b(child(?:ren)?|sub-?tasks?|stor(?:y|ies)|epics?|(?:all|every)\s+(?:the\s+)?(?:work|items?|tasks?|stories|epics?|deliverables?))\b/i;
+const BUGS = /\b(bugs?|defects?)\b/i;
+/** Work item types whose done is their children's done. */
+const PARENT_TYPES = /^(epic|initiative|campaign|feature|theme|program)$/i;
 
 export const DEFAULT_INTERVAL_SEC = 60;
 
@@ -68,8 +93,15 @@ export const probes = {
       why: `The work item asks for Postgres ${v}, so the running server must report major version ${v}.`,
     };
   },
-  tableRows(table: string): Probe {
+  tableRows(table: string, keepAtLeast?: number): Probe {
     // `table` is only ever a name read from the sandbox's own catalogue.
+    if (keepAtLeast && keepAtLeast > 0) {
+      return {
+        check: { id: `rows-${table}`, title: `Table ${table} keeps at least its ${keepAtLeast} rows`, kind: 'sql', target: TARGETS.db,
+          query: `select count(*) from public."${table}"`, expect: { op: 'gte', value: keepAtLeast } },
+        why: `The work item says no ${table} may be lost, so ${table} must keep at least the ${keepAtLeast} rows it has now.`,
+      };
+    }
     return {
       check: { id: `rows-${table}`, title: `Table ${table} has rows`, kind: 'sql', target: TARGETS.db,
         query: `select count(*) from public."${table}"`, expect: { op: 'gte', value: 1 } },
@@ -89,6 +121,18 @@ export const probes = {
       why: 'A backup only counts if it restores, so the latest dump is restored into a scratch database and its rows are counted.',
     };
   },
+  childrenDone(issueKey: string): Probe {
+    return {
+      check: { id: 'jira-children-done', title: `Every child of ${issueKey} is done and still holds`, kind: 'jira', probe: 'children-done', issueKey },
+      why: `${issueKey} is done when the work under it is: every child work item is done, and a child with its own Still Done contract still holds. If one reopens or breaks, ${issueKey} reopens too.`,
+    };
+  },
+  noOpenLinkedBugs(issueKey: string): Probe {
+    return {
+      check: { id: 'jira-no-open-bugs', title: `No open bugs are linked to ${issueKey}`, kind: 'jira', probe: 'no-open-linked-bugs', issueKey },
+      why: 'The work item mentions bugs, so none linked to it may still be open.',
+    };
+  },
   signOff(days = 30): Probe {
     return {
       check: { id: 'sign-off', title: 'A person confirms the outcome', kind: 'attestation', validForDays: days },
@@ -105,7 +149,7 @@ export interface Mentions { wanted: Probe[]; unwanted: string[] }
  * A mention in a negated clause ("don't check the health endpoint") lands in
  * `unwanted` instead.
  */
-export function mentions(text: string, facts: SandboxFacts): Mentions {
+export function mentions(text: string, facts: SandboxFacts, item: WorkItemFacts = {}): Mentions {
   const wanted: Probe[] = [];
   const unwanted: string[] = [];
   const ms = /(\d{2,5})\s*ms\b/i.exec(text);
@@ -115,15 +159,27 @@ export function mentions(text: string, facts: SandboxFacts): Mentions {
     const found: Probe[] = [];
     const v = postgresTarget(clause);
     if (v !== undefined) found.push(probes.pgMajor(v));
-    for (const t of facts.tables) if (tableWord(t).test(clause)) found.push(probes.tableRows(t));
+    if (item.issueKey && HIERARCHY.test(clause)) found.push(probes.childrenDone(item.issueKey));
+    if (item.issueKey && BUGS.test(clause)) found.push(probes.noOpenLinkedBugs(item.issueKey));
+    for (const t of facts.tables) {
+      if (tableWord(t).test(clause)) found.push(probes.tableRows(t, LOSS.test(clause) ? facts.rowCounts?.[t] : undefined));
+    }
     for (const r of facts.routes) if (r !== '/' && clause.includes(r)) found.push(probes.route(r, maxMs));
-    for (const [re, route] of ROUTE_WORDS) if (re.test(clause) && facts.routes.includes(route)) found.push(probes.route(route, maxMs));
+    for (const [re, route] of ROUTE_WORDS) {
+      if (re.test(clause) && facts.routes.includes(route)) found.push(probes.route(route, maxMs ?? (re === FAST ? FAST_DEFAULT_MS : undefined)));
+    }
     if (facts.backups && BACKUP.test(clause)) found.push(probes.backupRestores());
     for (const p of found) {
       if (negated) unwanted.push(p.check.id);
       else if (!wanted.some((w) => w.check.id === p.check.id)) wanted.push(p);
     }
   }
+  // An Epic, an Initiative or anything with children is done when its children are.
+  const parent = item.issueKey && ((item.childCount ?? 0) > 0 || PARENT_TYPES.test(item.issueType ?? ''));
+  if (parent && !wanted.some((w) => w.check.id === 'jira-children-done') && !unwanted.includes('jira-children-done')) {
+    wanted.unshift(probes.childrenDone(item.issueKey!));
+  }
+  // Same check from several clauses (e.g. two latencies): the first one wins.
   return { wanted: wanted.filter((p) => !unwanted.includes(p.check.id)), unwanted };
 }
 
@@ -143,7 +199,7 @@ function tableWord(t: string): RegExp {
 export class CatalogueDrafter implements Drafter {
   async draft(input: DraftInput, facts: SandboxFacts): Promise<Draft> {
     const text = [input.summary, input.description ?? ''].join('\n');
-    const { wanted } = mentions(text, facts);
+    const { wanted } = mentions(text, facts, { issueKey: input.issueKey, ...(input.issueType ? { issueType: input.issueType } : {}), ...(input.childCount !== undefined ? { childCount: input.childCount } : {}) });
     return build(input.summary.trim() || input.issueKey, wanted);
   }
 }
