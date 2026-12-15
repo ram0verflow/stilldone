@@ -2,7 +2,7 @@
 // menu and (under gVisor) a console for their own sandbox. The server takes
 // the work item from the signed Forge token, not from what we send.
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Box, Button, CodeBlock, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Text, TextArea } from '@forge/react';
+import ForgeReconciler, { Box, Button, CodeBlock, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Strong, Text, TextArea } from '@forge/react';
 import { invokeRemote } from '@forge/bridge';
 
 const call = async (path, body = {}) => {
@@ -52,13 +52,14 @@ function Contract({ contract, status, history }) {
       )}
       {contract.checks.map((c, i) => {
         const e = latest?.evidence.find((x) => x.checkId === c.id);
-        const result = !e ? <Lozenge>not run</Lozenge> : e.ok ? <Lozenge appearance="success">pass</Lozenge> : <Lozenge appearance="removed">fail</Lozenge>;
-        const detail = !e ? '' : e.error && !e.ok ? ` (${e.error})` : ` (saw ${e.observed}${e.expected ? `, expected ${e.expected}` : ''})`;
+        // A mark inside the text: a Lozenge beside long text gets squeezed to "f…" in Jira's narrow column.
+        const mark = !e ? '⚪ not run' : e.ok ? '✅ PASS' : '❌ FAIL';
+        const detail = !e ? '' : e.error && !e.ok ? `${e.observed && e.observed !== 'no answer' ? `saw ${e.observed}; ` : ''}${e.error}` : `saw ${e.observed}${e.expected ? `, expected ${e.expected}` : ''}`;
         return (
-          <Inline key={c.id} space="space.100" alignBlock="center">
-            {result}
-            <Text>{i + 1}. {c.title}{detail}</Text>
-          </Inline>
+          <Stack key={c.id} space="space.025">
+            <Text><Strong>{mark}</Strong>  {i + 1}. {c.title}</Text>
+            {detail && <Text size="small" color="color.text.subtle">{detail}</Text>}
+          </Stack>
         );
       })}
       <Text>Checked {plural(status?.checks ?? 0, 'time')}, last {ago(status?.lastCheckedAt)}. Re-checked every {every(contract.intervalSec)}.</Text>
@@ -99,6 +100,12 @@ function App() {
     try { setData(await call('/panel/issue')); setLoadError(undefined); } catch (e) { setLoadError(String(e.message ?? e)); }
   };
   useEffect(() => { load(); }, []);
+
+  const checkNow = async () => {
+    setBusy('check');
+    try { setData(await call('/panel/check')); setLoadError(undefined); } catch (e) { setLoadError(String(e.message ?? e)); }
+    setBusy('');
+  };
 
   const act = async (action) => {
     const name = data.actions[action];
@@ -167,6 +174,9 @@ function App() {
         : <Text>No outcome contract yet. Assign this work item to Still Done to draft one.</Text>}
       {data.pendingJiraUpdates > 0 && <Text>{plural(data.pendingJiraUpdates, 'update')} to this work item on the way (usually within a minute).</Text>}
       <Inline space="space.100">
+        {data.contracts.length > 0 && (
+          <LoadingButton spacing="compact" isLoading={busy === 'check'} isDisabled={!!busy && busy !== 'check'} onClick={checkNow}>Check now</LoadingButton>
+        )}
         <Button spacing="compact" appearance="subtle" isDisabled={!!busy} onClick={load}>Refresh</Button>
       </Inline>
       <Box>

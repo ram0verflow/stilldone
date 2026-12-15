@@ -46,6 +46,8 @@ export interface ServerDeps {
   jiraAsUser?: (cloudId: string, userToken: string) => JiraReader;
   /** Latest app system token per site, in memory, for checks that read Jira. */
   tokens?: SystemTokens;
+  /** Runs a contract's checks now (the panel's "Check now"). */
+  checkContract?: (contractId: string) => Promise<unknown>;
   clock?: () => Date;
   log?: (line: string) => void;
   /**
@@ -210,12 +212,22 @@ export function createServer(d: ServerDeps): http.Server {
 
       // The issue panel. The work item comes from the signed token, so a
       // user can only see the work item they are looking at.
-      if (path === '/panel/issue') {
+      if (path === '/panel/issue' || path === '/panel/check') {
         const { claims, cloudId } = await authed(req, path);
         const body = await readJson<{ issueKey?: string }>(req);
         const issueKey = claims.context?.extension?.issue?.key ?? body.issueKey;
         if (typeof issueKey !== 'string' || !/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey)) return send(res, 400, { error: 'bad issueKey' });
         if (body.issueKey && body.issueKey !== issueKey) return send(res, 403, { error: 'work item mismatch' });
+        if (path === '/panel/check' && d.checkContract) {
+          // Only this site's active contracts on the work item the panel is shown on.
+          const active = d.contracts.forIssue(cloudId, issueKey).filter((c) => d.contracts.isActive(c.id));
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            Promise.all(active.map((c) => d.checkContract!(c.id).catch((e) => log(`check ${c.id} failed: ${String(e)}`)))),
+            new Promise((ok) => { timer = setTimeout(ok, 15_000); }),
+          ]);
+          clearTimeout(timer);
+        }
         const items = d.contracts.forIssue(cloudId, issueKey).map((c) => ({
           contract: c, status: d.contracts.status(c.id) ?? null, history: d.contracts.history(c.id, 1),
         }));

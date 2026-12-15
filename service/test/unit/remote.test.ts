@@ -99,6 +99,7 @@ const acted: [string, string][] = [];
 const consoled: [string, string, string, string][] = [];
 const uninstalled: string[] = [];
 const logs: string[] = [];
+const checked: string[] = [];
 
 before(async () => {
   app = await fakeApp();
@@ -121,6 +122,7 @@ before(async () => {
     log: (l) => { logs.push(l); },
     actWaitMs: 200,
     rovo: new RovoActions({ contracts, reconciler, facts: async () => SHOP_FACTS }),
+    checkContract: (id) => { checked.push(id); return reconciler.check(id); },
     jiraAsUser: (_cloudId, token) => fakeReader(token),
     sandbox: {
       actions: { 'stop-app': 'Stop the app', 'upgrade-db': 'Upgrade the database' },
@@ -276,6 +278,15 @@ test('the panel sees the work item it is shown on, on its own site, and runs onl
   assert.equal((await post('/panel/issue', '{oops')).status, 400);
   assert.equal((await post('/panel/act', JSON.stringify({ action: 'rm -rf /' }))).status, 400);
   assert.equal((await post('/panel/act', JSON.stringify({ action: '__proto__' }))).status, 400);
+  // "Check now" re-checks only this site's contracts on the work item shown.
+  checked.length = 0;
+  const now = await (await post('/panel/check', '{}')).json();
+  assert.equal(now.issueKey, 'OPS-7');
+  assert.ok(checked.length >= 1 && checked.every((id) => contracts.get(id)?.siteId === SITE && contracts.get(id)?.issueKey === 'OPS-7'));
+  checked.length = 0;
+  await post('/panel/check', '{}', panelFit('OPS-7', { site: OTHER_SITE }));
+  assert.equal(checked.length, 0, 'another site checks none of ours');
+  assert.equal((await post('/panel/check', JSON.stringify({ issueKey: 'SECRET-1' }))).status, 403);
   const ok = await post('/panel/act', JSON.stringify({ action: 'stop-app' }));
   assert.equal(ok.status, 200);
   assert.deepEqual(acted, [[SITE, 'stop-app']]);

@@ -130,6 +130,7 @@ const server = createServer({
     });
   },
   onUninstall: (cloudId) => sandboxes.remove(cloudId),
+  checkContract: (id) => reconciler.check(id),
   sandbox: {
     actions: ACTIONS,
     consoleEnabled: sandboxes.consoleEnabled,
