@@ -413,3 +413,14 @@ test('a change queued between requests goes out at once while the site\'s system
   assert.equal(box.pending('other-site').length, 1);
   s2.close();
 });
+
+test('the privacy, terms and support pages are public; nothing else is', async () => {
+  for (const p of ['/privacy', '/terms', '/support']) {
+    const r = await fetch(`${base}${p}`);
+    assert.equal(r.status, 200, p);
+    assert.match(r.headers.get('content-type') ?? '', /text\/html/);
+    assert.match(await r.text(), /Still Done/);
+  }
+  assert.match(await (await fetch(`${base}/privacy`)).text(), /deleted within minutes/);
+  assert.equal((await fetch(`${base}/privacy/../panel/issue`)).status, 404);
+});

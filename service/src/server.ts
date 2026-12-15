@@ -5,6 +5,9 @@ import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
 import type { ContractStore } from './contract/store.js';
 import { drainOutbox, JiraClient } from './jira/client.js';
+import { PRIVACY, SUPPORT, TERMS } from './legal.js';
+
+const PAGES: Record<string, string> = { '/privacy': PRIVACY, '/terms': TERMS, '/support': SUPPORT };
 import type { Outbox } from './jira/outbox.js';
 import { NotVisible, ROVO_ACTIONS, type JiraReader, type RovoActions } from './rovo/actions.js';
 import type { SystemTokens } from './jira/view.js';
@@ -163,6 +166,10 @@ export function createServer(d: ServerDeps): http.Server {
     const path = (req.url ?? '/').split('?')[0] ?? '/';
     try {
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+      if (req.method === 'GET' && Object.hasOwn(PAGES, path)) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
+        return res.end(PAGES[path]);
+      }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
 
       if (path === '/a2a/json-rpc') {
