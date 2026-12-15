@@ -2,7 +2,7 @@
 // and what reaches Jira. Each audit finding about the agent has a test here.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { StillDoneAgent, type Caller } from '../../src/agent/agent.js';
+import { StillDoneAgent, when, type Caller } from '../../src/agent/agent.js';
 import { CatalogueDrafter } from '../../src/agent/drafter.js';
 import { TaskStore } from '../../src/a2a/tasks.js';
 import type { A2AMessage, A2ATask } from '../../src/a2a/types.js';
@@ -220,4 +220,8 @@ test('a site can only track so many outcomes', async () => {
   const r = await say(s, b.contextId, 'approve');
   assert.match(text(r), /already tracks 1 outcomes/);
   assert.equal(s.contracts.bySite(SITE.siteId).length, 1);
+});
+
+test('reopen comments give the time in words, not an ISO timestamp', () => {
+  assert.equal(when('2026-12-15T02:45:46.638Z'), '02:45 UTC on 15 Dec 2026');
 });

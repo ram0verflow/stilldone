@@ -121,7 +121,7 @@ export class StillDoneAgent {
     } else if (e.type === 'broke') {
       const expired = c.checks.some((x) => x.kind === 'attestation' && e.failing.includes(x.id));
       this.o.outbox.add(c.siteId, c.issueKey, 'reopen', [
-        `Still Done: this outcome stopped being true at ${e.verdict.at}.`, `Outcome: ${c.outcome}`, '', evidence, '',
+        `Still Done: this outcome stopped being true at ${when(e.verdict.at)}.`, `Outcome: ${c.outcome}`, '', evidence, '',
         expired
           ? 'The sign-off expired. Assign the work item to Still Done again to confirm it, or say how it could be checked automatically.'
           : 'Automatic repair is not set up, so a person needs to fix this. I will close it again as soon as the outcome holds.',
@@ -326,6 +326,14 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   if (added.length) parts.push(`added ${added.map((a) => `"${a.check.title}"`).join(', ')}`);
   if (removed) parts.push(`removed ${removedTitles.join(', ')}`);
   return { pending: { ...p, probes: next }, note: `Changed: ${parts.join('; ')}.` };
+}
+
+/** "02:45 UTC on 15 Dec 2026": a comment reader shouldn't parse an ISO timestamp. */
+export function when(iso: string): string {
+  const d = new Date(iso);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const hm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+  return `${hm} UTC on ${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
 function humanSec(s: number): string {
