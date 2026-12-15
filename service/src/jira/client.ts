@@ -167,17 +167,24 @@ async function send(outbox: Outbox, item: OutboxItem, jira: JiraClient): Promise
 }
 
 /** Sends what is ready for a site. Returns how many went out and failed. */
-export async function drainOutbox(outbox: Outbox, siteId: string, jira: JiraClient, limit = 10): Promise<{ sent: number; failed: number }> {
+export async function drainOutbox(outbox: Outbox, siteId: string, jira: JiraClient, limit = 10, rounds = 5): Promise<{ sent: number; failed: number }> {
   let sent = 0; let failed = 0;
-  // Different work items in parallel; each work item's own items stay in order.
-  await Promise.all(outbox.claim(siteId, limit).map(async (item) => {
-    try {
-      await send(outbox, item, jira);
-      sent++;
-    } catch (err) {
-      outbox.failed(item.id, err instanceof Error ? err.message : String(err));
-      failed++;
-    }
-  }));
+  // Different work items in parallel; each work item's own items stay in
+  // order, one per round, so a work item's queued changes take a few rounds.
+  for (let round = 0; round < rounds; round++) {
+    const items = outbox.claim(siteId, limit);
+    if (!items.length) break;
+    let roundSent = 0;
+    await Promise.all(items.map(async (item) => {
+      try {
+        await send(outbox, item, jira);
+        sent++; roundSent++;
+      } catch (err) {
+        outbox.failed(item.id, err instanceof Error ? err.message : String(err));
+        failed++;
+      }
+    }));
+    if (!roundSent) break;
+  }
   return { sent, failed };
 }

@@ -18,6 +18,7 @@ import { Outbox } from '../../src/jira/outbox.js';
 import { createServer, PANEL_MODULE_KEY } from '../../src/server.js';
 import { InstallationStore } from '../../src/tenants.js';
 import { RovoActions, type JiraReader } from '../../src/rovo/actions.js';
+import { SystemTokens } from '../../src/jira/view.js';
 import { fakeApp, SHOP_FACTS, targetsFor, type FakeApp } from '../helpers.js';
 
 const APP = 'ari:cloud:ecosystem::app/11111111-2222-3333-4444-555555555555';
@@ -383,4 +384,32 @@ test('"Ask Still Done" explains, re-checks and lists broken outcomes only for wo
   const theirs = await call('/rovo/broken', 'list-broken', {}, 'user-none');
   assert.ok(Array.isArray(mine.items) && Array.isArray(theirs.items));
   assert.equal(theirs.items.length, 0, 'a user sees no broken outcomes on work items they can\'t see');
+});
+
+test('a change queued between requests goes out at once while the site\'s system token is still good', async () => {
+  const db = openDb();
+  const box = new Outbox(db);
+  const tokens = new SystemTokens();
+  const sent: string[] = [];
+  const s2 = createServer({
+    agent, installs: new InstallationStore(db), contracts: new ContractStore(db), outbox: box, tasks: new TaskStore(db),
+    verify: async () => { throw new FitError('unused'); },
+    jiraFor: (cloudId, token) => new JiraClient({ cloudId, token, fetchFn: async (u, i) => { sent.push(`${token} ${String(u)}`); return fakeJiraFetch(u, i); } }),
+    tokens, log: () => {},
+  });
+  // No token yet: the change waits for a request that brings one.
+  box.add(SITE, 'OPS-9', 'comment', 'first');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sent.length, 0);
+  assert.equal(box.pending(SITE).length, 1);
+  // With a token in hand (from an earlier request), the next change sends both at once.
+  tokens.put(SITE, 'sys-cached');
+  box.add(SITE, 'OPS-9', 'comment', 'second');
+  await until(() => box.pending(SITE).length === 0);
+  assert.ok(sent.length > 0 && sent.every((x) => x.startsWith('sys-cached ')));
+  // Other sites' changes don't use this site's token.
+  box.add('other-site', 'OPS-1', 'comment', 'x');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(box.pending('other-site').length, 1);
+  s2.close();
 });

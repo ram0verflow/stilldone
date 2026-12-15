@@ -108,14 +108,27 @@ export function createServer(d: ServerDeps): http.Server {
   const draining = new Set<string>();
 
   /** Sends a site's queued Jira updates in the background, one drain per site at a time. */
+  const again = new Map<string, string>();
   const drain = (cloudId: string, token: string) => {
-    if (draining.has(cloudId)) return;
+    // A change queued while a drain runs gets one more pass afterwards.
+    if (draining.has(cloudId)) { again.set(cloudId, token); return; }
     draining.add(cloudId);
     void drainOutbox(d.outbox, cloudId, jiraFor(cloudId, token))
       .then((r) => { if (r.sent || r.failed) log(`outbox ${cloudId}: sent ${r.sent}, failed ${r.failed}`); })
       .catch((e) => log(`outbox drain failed: ${String(e)}`))
-      .finally(() => draining.delete(cloudId));
+      .finally(() => {
+        draining.delete(cloudId);
+        const next = again.get(cloudId);
+        if (next) { again.delete(cloudId); drain(cloudId, next); }
+      });
   };
+
+  // A change queued between requests goes out at once when the site's last
+  // system token is still good, instead of waiting for the next 5-minute tick.
+  const unsubscribe = d.outbox.onAdd((cloudId) => {
+    const token = d.tokens?.get(cloudId);
+    if (token) drain(cloudId, token);
+  });
 
   const authed = async (req: http.IncomingMessage, path: string) => {
     const claims = await d.verify(req.headers.authorization);
@@ -146,7 +159,7 @@ export function createServer(d: ServerDeps): http.Server {
     return { claims, cloudId };
   };
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0] ?? '/';
     try {
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
@@ -274,4 +287,6 @@ export function createServer(d: ServerDeps): http.Server {
       return send(res, 500, { error: 'internal' });
     }
   });
+  server.on('close', unsubscribe);
+  return server;
 }

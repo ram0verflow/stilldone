@@ -34,6 +34,7 @@ const GIVE_UP_MS = 2 * 24 * 60 * 60 * 1000;
 
 export class Outbox {
   readonly db: Db;
+  private listeners = new Set<(siteId: string) => void>();
 
   constructor(db?: Db | string, private now: () => number = Date.now) {
     this.db = dbOf(db);
@@ -71,7 +72,14 @@ export class Outbox {
       }
       this.db.prepare('INSERT INTO outbox (site_id, issue_key, kind, text, created_at) VALUES (?, ?, ?, ?, ?)')
         .run(siteId, issueKey, kind, text, this.now());
-    });
+    });    // Listeners run after the caller's transaction has committed.
+    for (const l of this.listeners) setImmediate(() => l(siteId));
+  }
+
+  /** Calls `fn` with the site after each queued change; returns an unsubscribe. */
+  onAdd(fn: (siteId: string) => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
   }
 
   /** Claims the oldest ready item of each work item on the site, up to `limit`. */
