@@ -47,8 +47,40 @@ An independent review read every file. It reproduced most findings with probes a
 
 Keyword matching was replaced by a catalogue of probes whose slots are filled only from what the site's sandbox has (`drafter.ts`, `facts.ts`). "Table of contents" can't become a SQL query, "site footer copy" can't become a health check, negated clauses remove checks, and when nothing matches the agent asks, listing what it can check. No LLM: the same ticket always gets the same draft. A model could later fill the same slots behind the `Drafter` interface; it would never write SQL or URLs.
 
+## Live test on Jira, 15 Dec 2026
+
+Cases A–G from the hand-off were run on one-atlas-zbtg.atlassian.net (Mobile Dev, a software project) against the live service. What broke, and the fix:
+
+| Found live | Fix |
+| --- | --- |
+| Assigning failed: `docker run failed: Conflict. The container name "/sd-…-db" is already in use` (a leftover container without our label looked missing) | Snapshot finds containers by name; an unlabeled leftover is replaced; images are pulled first; a name conflict removes and retries once |
+| "keep every order" didn't add the orders check | Plural table names also match their singular (not "in order to") |
+| The panel's 15 buttons sat in one row; half, including the upgrade, were off-screen | Wrapping, grouped buttons; pass/fail lozenges; relative times |
+| "Upgrade the database to Postgres 16": `Remote invocation timed out after 25 seconds` | `/panel/act` answers 202 after 15 s; the panel polls until the action ends |
+| After a deploy, running containers had an empty `/sandbox/bin` (deploy.sh replaces the mounted directory) | Scripts are copied into `DATA_DIR/sandbox-bin`, which outlives deploys; `ensure()` heals containers without scripts |
+| Under gVisor the app couldn't resolve `db` (no embedded DNS) | `--add-host db:<address>`, re-created when the address changes |
+| A re-created database after the upgrade would have come back on 14 | Comes back on the newest volume; a failed upgrade removes its volume |
+| /health took 600–900 ms under gVisor (a `tr` per header) | Built-ins only; ~150 ms |
+| Latency checks flapped (175 ms ↔ 528 ms): a site's checks ran at once on half a CPU | One site's checks run one at a time; contract checks run in order; 1 CPU per container |
+| Comments said "Moved MOBL-61 from 待办 to 已完成" | `Accept-Language: en-US` |
+| Comments: raw ISO times, account ids, empty paragraphs, "Removed 1 check(s)" | Times in words, "signed today", bullet lists, the removed check's name |
+| Console dropped typed characters | Uncontrolled TextArea |
+
+`first call` shapes seen live (this confirms the open item below):
+
+```
+/a2a/json-rpc  rovo:agentConnector:still-done-agent  principal=yes systemToken=yes
+/atlassian/tick  core:scheduledTrigger:outbox-tick  principal=no  systemToken=yes
+/panel/issue  jira:issuePanel:still-done-panel  principal=yes systemToken=no
+/panel/act  jira:issuePanel:still-done-panel  principal=yes systemToken=no
+```
+
+No `forbidden:` lines. `/atlassian/installed` and `/atlassian/uninstall` were not called during the test (no install or uninstall happened).
+
 ## Still open
 
-- *Unverified:* the exact module type/key and whether `principal` is present on live A2A calls. The service logs the first call of each shape (`first call: …`) so we can confirm against the live site.
+- The route checks are confirmed for the four shapes above; the install and uninstall triggers' shapes are still unverified live.
+- Jira's chat shows a declined draft (`TASK_STATE_REJECTED`) and a failed one as "Still Done is paused".
+- Panel and draft text only reach Jira through the outbox on a request that carries a system token (the 5-minute tick or an agent call), so a close after a panel action can take up to 5 minutes.
 - The service user is in the `docker` group, which is root-equivalent. A Docker socket proxy or rootless Docker would narrow that.
 - The repair step (Bitbucket PR + Pipelines) isn't built; broken outcomes are reported for a person to fix.

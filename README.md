@@ -27,7 +27,7 @@ Jira ──A2A JSON-RPC (FIT-signed)──▶ service ──▶ agent ──▶ 
 ```
 cd service
 npm install
-npm test            # 71 tests: unit + integration (integration needs Docker)
+npm test            # 77 tests: unit + integration (integration needs Docker on Linux; the container-IP tests skip on macOS)
 npm run demo        # sandbox, three work items, breaks, the reopen/close comments
 FORGE_APP_ID=ari:cloud:ecosystem::app/<id> npm start   # 127.0.0.1:8080; Forge needs it behind public HTTPS
 ```
