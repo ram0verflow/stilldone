@@ -37,7 +37,17 @@ export interface ServerDeps {
   sandbox?: SandboxApi;
   clock?: () => Date;
   log?: (line: string) => void;
+  /**
+   * How long /panel/act waits for an action before answering 202 and letting
+   * it finish in the background. Forge gives a panel's remote call 25 s, and
+   * the Postgres upgrade alone takes about a minute.
+   */
+  actWaitMs?: number;
 }
+
+/** A sandbox action the panel started, and how the last one ended, per site. */
+interface ActionRun { action: string; startedAt: string }
+interface ActionResult { action: string; ok: boolean; message: string; at: string }
 
 const MAX_BODY = 1 << 20;
 
@@ -84,6 +94,9 @@ export function createServer(d: ServerDeps): http.Server {
   const log = d.log ?? ((l) => console.log(l));
   const jiraFor = d.jiraFor ?? ((cloudId, token) => new JiraClient({ cloudId, token }));
   const seenModules = new Set<string>();
+  const actWaitMs = d.actWaitMs ?? 15_000;
+  const running = new Map<string, ActionRun>();
+  const lastAction = new Map<string, ActionResult>();
   const draining = new Set<string>();
 
   /** Sends a site's queued Jira updates in the background, one drain per site at a time. */
@@ -172,6 +185,7 @@ export function createServer(d: ServerDeps): http.Server {
         }));
         return send(res, 200, {
           issueKey, contracts: items, actions: d.sandbox?.actions ?? {}, console: !!d.sandbox?.consoleEnabled,
+          running: running.get(cloudId) ?? null, lastAction: lastAction.get(cloudId) ?? null,
           pendingJiraUpdates: d.outbox.pending(cloudId).filter((o) => o.issueKey === issueKey).length,
         });
       }
@@ -180,8 +194,24 @@ export function createServer(d: ServerDeps): http.Server {
         const { cloudId } = await authed(req, path);
         const { action } = await readJson<{ action?: string }>(req);
         if (!d.sandbox || typeof action !== 'string' || !Object.hasOwn(d.sandbox.actions, action)) return send(res, 400, { error: 'unknown action' });
-        const done = await d.sandbox.act(cloudId, action);
-        return send(res, 200, { ok: true, done });
+        const busy = running.get(cloudId);
+        if (busy) return send(res, 409, { error: `"${d.sandbox.actions[busy.action] ?? busy.action}" is still running` });
+        running.set(cloudId, { action, startedAt: clock().toISOString() });
+        const finished = d.sandbox.act(cloudId, action).then(
+          (done): ActionResult => ({ action, ok: true, message: done, at: clock().toISOString() }),
+          (e: unknown): ActionResult => ({ action, ok: false, message: e instanceof Error ? e.message : String(e), at: clock().toISOString() }),
+        ).then((r) => {
+          running.delete(cloudId);
+          lastAction.set(cloudId, r);
+          if (!r.ok) log(`action ${action} failed for ${cloudId}: ${r.message}`);
+          return r;
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const r = await Promise.race([finished, new Promise<undefined>((ok) => { timer = setTimeout(() => ok(undefined), actWaitMs); })]);
+        clearTimeout(timer);
+        // Still running: the panel polls /panel/issue until `running` clears.
+        if (!r) return send(res, 202, { ok: true, started: true, action });
+        return r.ok ? send(res, 200, { ok: true, done: r.message }) : send(res, 400, { error: r.message });
       }
 
       if (path === '/panel/console') {

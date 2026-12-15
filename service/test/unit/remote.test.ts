@@ -24,6 +24,9 @@ const SITE = 'aaaaaaaa-0000-0000-0000-000000000001';
 const OTHER_SITE = 'bbbbbbbb-0000-0000-0000-000000000002';
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const stranger = generateKeyPairSync('rsa', { modulusLength: 2048 });
+/** The fake sandbox's slow action waits for this. */
+let openSlowGate!: () => void;
+const slowGate = new Promise<void>((r) => { openSlowGate = r; });
 
 type FitOpts = Partial<FitClaims> & { site?: string; alg?: string; key?: KeyObject; kid?: string; module?: string; issue?: string };
 
@@ -101,10 +104,15 @@ before(async () => {
     jiraFor: (cloudId, token) => new JiraClient({ cloudId, token, fetchFn: fakeJiraFetch }),
     onUninstall: async (c) => { uninstalled.push(c); },
     log: (l) => { logs.push(l); },
+    actWaitMs: 200,
     sandbox: {
-      actions: { 'stop-app': 'Stop the app' },
+      actions: { 'stop-app': 'Stop the app', 'upgrade-db': 'Upgrade the database' },
       get consoleEnabled() { return consoleEnabled; },
-      act: async (site, a) => { acted.push([site, a]); return 'Stop the app'; },
+      act: async (site, a) => {
+        acted.push([site, a]);
+        if (a === 'upgrade-db') { await slowGate; throw new Error('upgrade failed, the old database is back'); }
+        return 'Stop the app';
+      },
       console: async (site, kind, input, service) => { consoled.push([site, kind, input, service]); return { ok: true, output: 'ran' }; },
     },
   });
@@ -243,7 +251,7 @@ test('the panel sees the work item it is shown on, on its own site, and runs onl
   assert.equal(mine.issueKey, 'OPS-7', 'from the signed token, not the body');
   assert.ok(mine.contracts.length >= 1);
   assert.ok(mine.contracts[0].history.length >= 1, 'evidence timeline');
-  assert.deepEqual(Object.keys(mine.actions), ['stop-app']);
+  assert.deepEqual(Object.keys(mine.actions), ['stop-app', 'upgrade-db']);
   // Audit M8: asking for another work item than the one shown is refused.
   assert.equal((await post('/panel/issue', JSON.stringify({ issueKey: 'SECRET-1' }))).status, 403);
   const theirs = await (await post('/panel/issue', '{}', panelFit('OPS-7', { site: OTHER_SITE }))).json();
@@ -283,4 +291,21 @@ test('install events must match the token\'s site; uninstall forgets the site', 
   assert.deepEqual(uninstalled, [SITE]);
   assert.equal(contracts.bySite(SITE).length, 0);
   assert.equal(outbox.pending(SITE).length, 0);
+});
+
+test('a slow sandbox action answers 202 at once, and the panel sees it run and end (Forge allows 25 s)', async () => {
+  const post = (path: string, body: string) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: panelFit() }, body });
+  const started = await post('/panel/act', JSON.stringify({ action: 'upgrade-db' }));
+  assert.equal(started.status, 202);
+  assert.deepEqual(await started.json(), { ok: true, started: true, action: 'upgrade-db' });
+  const during = await (await post('/panel/issue', '{}')).json();
+  assert.equal(during.running.action, 'upgrade-db');
+  assert.equal((await post('/panel/act', JSON.stringify({ action: 'stop-app' }))).status, 409, 'one action at a time per site');
+  openSlowGate();
+  await new Promise((r) => setTimeout(r, 20));
+  const afterwards = await (await post('/panel/issue', '{}')).json();
+  assert.equal(afterwards.running, null);
+  assert.equal(afterwards.lastAction.action, 'upgrade-db');
+  assert.equal(afterwards.lastAction.ok, false);
+  assert.match(afterwards.lastAction.message, /old database is back/);
 });
