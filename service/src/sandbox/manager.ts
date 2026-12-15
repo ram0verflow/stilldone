@@ -146,7 +146,8 @@ export class SandboxManager {
     this.o = {
       image: 'mirror.gcr.io/library/postgres:14-alpine',
       upgradeImage: 'mirror.gcr.io/library/postgres:16-alpine',
-      ttlMs: 6 * 60 * 60 * 1000,
+      // 72 h during judging: a judge who comes back the next day finds the same sandbox.
+      ttlMs: Number(process.env.SANDBOX_TTL_HOURS ?? 72) * 60 * 60 * 1000,
       memory: '512m',
       // Half a CPU throttled psql's start-up enough to push the app's /health
       // from ~150 ms to ~500 ms whenever a check touched the database too.
@@ -324,6 +325,8 @@ export class SandboxManager {
       '--memory', this.o.memory, '--memory-swap', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--user', `${PG_UID}:${PG_UID}`,
       '--restart', 'unless-stopped', '-v', `${this.o.binDir}:/sandbox/bin:ro`,
+      // Container logs stay small: dozens of sandboxes run for weeks.
+      '--log-opt', 'max-size=1m', '--log-opt', 'max-file=2',
     ];
     if (this.o.runtime) f.push('--runtime', this.o.runtime);
     return f;

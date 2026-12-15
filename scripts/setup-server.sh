@@ -84,6 +84,10 @@ Environment=FORGE_APP_ID=$APP_ID
 Environment=DATA_DIR=$DATA
 Environment=PORT=8080
 Environment=SANDBOX_RUNTIME=$RUNTIME
+Environment=SANDBOX_TTL_HOURS=72
+Environment=MAX_SANDBOXES=24
+# Local overrides (capacity, TTL) without a redeploy; optional.
+EnvironmentFile=-/etc/stilldone/stilldone.env
 ExecStart=/usr/bin/node --import tsx src/main.ts
 Restart=always
 RestartSec=3
@@ -92,11 +96,48 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
 
+# Access log without request or response headers (they carry Forge tokens).
+touch /var/lib/caddy/stilldone-access.log && chown caddy:caddy /var/lib/caddy/stilldone-access.log
+SPIKE=""
+if [ -f /etc/systemd/system/stilldone-spike.service ]; then
+  SPIKE="  handle /spike/* {
+    reverse_proxy 127.0.0.1:8090
+  }"
+fi
 cat > /etc/caddy/Caddyfile <<EOF
 $HOST {
-  reverse_proxy 127.0.0.1:8080
+  log {
+    output file /var/lib/caddy/stilldone-access.log {
+      roll_size 20MiB
+      roll_keep 5
+    }
+    format filter {
+      wrap json
+      fields {
+        request>headers delete
+        resp_headers delete
+      }
+    }
+  }
+$SPIKE
+  handle {
+    reverse_proxy 127.0.0.1:8080
+  }
 }
 EOF
+
+echo "== journald and backups"
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=500M\n' > /etc/systemd/journald.conf.d/stilldone.conf
+systemctl restart systemd-journald
+command -v sqlite3 >/dev/null || apt-get install -y -qq sqlite3 >/dev/null
+install -m 0755 "$REPO/scripts/backup-db.sh" /usr/local/sbin/stilldone-backup-db
+printf '%s\n' '[Unit]' 'Description=Back up the Still Done database' '' \
+  '[Service]' 'Type=oneshot' "ExecStart=/usr/local/sbin/stilldone-backup-db $DATA" > /etc/systemd/system/stilldone-backup.service
+printf '%s\n' '[Unit]' 'Description=Back up the Still Done database daily' '' \
+  '[Timer]' 'OnCalendar=*-*-* 03:30:00 UTC' 'Persistent=true' '' '[Install]' 'WantedBy=timers.target' > /etc/systemd/system/stilldone-backup.timer
+systemctl daemon-reload
+systemctl enable -q --now stilldone-backup.timer
 
 systemctl daemon-reload
 systemctl enable -q --now stilldone
