@@ -19,7 +19,7 @@ export interface FitClaims {
     module?: { type?: string; key?: string };
     environment?: { id?: string; type?: string };
   };
-  context?: { cloudId?: string; siteUrl?: string; extension?: { issue?: { key?: string; id?: string } } };
+  context?: { cloudId?: string; siteUrl?: string; extension?: { issue?: { key?: string; id?: string } }; jira?: { issueKey?: string } };
   principal?: string;
   icLabel?: string;
 }

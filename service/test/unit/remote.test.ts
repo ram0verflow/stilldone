@@ -17,6 +17,7 @@ import { JiraClient } from '../../src/jira/client.js';
 import { Outbox } from '../../src/jira/outbox.js';
 import { createServer, PANEL_MODULE_KEY } from '../../src/server.js';
 import { InstallationStore } from '../../src/tenants.js';
+import { RovoActions, type JiraReader } from '../../src/rovo/actions.js';
 import { fakeApp, SHOP_FACTS, targetsFor, type FakeApp } from '../helpers.js';
 
 const APP = 'ari:cloud:ecosystem::app/11111111-2222-3333-4444-555555555555';
@@ -28,16 +29,16 @@ const stranger = generateKeyPairSync('rsa', { modulusLength: 2048 });
 let openSlowGate!: () => void;
 const slowGate = new Promise<void>((r) => { openSlowGate = r; });
 
-type FitOpts = Partial<FitClaims> & { site?: string; alg?: string; key?: KeyObject; kid?: string; module?: string; issue?: string };
+type FitOpts = Partial<FitClaims> & { site?: string; alg?: string; key?: KeyObject; kid?: string; module?: string; moduleType?: string; issue?: string };
 
 /** A signed token. Defaults to a backend call (the agent connector's endpoint) with no user, as Jira's agent calls may have. */
 function fit(over: FitOpts = {}): string {
   const now = Math.floor(Date.now() / 1000);
-  const { site = SITE, alg = 'RS256', key = privateKey, kid = 'k1', module = 'a2a-json-rpc-endpoint', issue, ...claims } = over;
+  const { site = SITE, alg = 'RS256', key = privateKey, kid = 'k1', module = 'a2a-json-rpc-endpoint', moduleType, issue, ...claims } = over;
   const panel = module === PANEL_MODULE_KEY;
   const body: FitClaims = {
     iss: 'forge/invocation-token', aud: APP, exp: now + 300, nbf: now - 5,
-    app: { id: APP, installationId: `ari:cloud:ecosystem::installation/${site}`, module: { type: panel ? 'jira:issuePanel' : 'core:endpoint', key: module } },
+    app: { id: APP, installationId: `ari:cloud:ecosystem::installation/${site}`, module: { type: moduleType ?? (panel ? 'jira:issuePanel' : 'core:endpoint'), key: module } },
     context: { cloudId: site, ...(issue ? { extension: { issue: { key: issue } } } : {}) },
     ...(panel ? { principal: 'user-1' } : {}),
     ...claims,
@@ -50,6 +51,19 @@ function fit(over: FitOpts = {}): string {
 const panelFit = (issue = 'OPS-7', o: FitOpts = {}) => fit({ module: PANEL_MODULE_KEY, issue, ...o });
 
 let app: FakeApp;
+
+/** Jira as seen by a user: 'user-all' sees every work item, 'user-none' none. */
+const ISSUES: Record<string, { summary: string; description: string }> = {
+  'OPS-9': { summary: 'Update postgres to v16', description: 'keep every order' },
+  'OPS-10': { summary: 'Update the table of contents on the docs page', description: '' },
+};
+function fakeReader(token: string): JiraReader {
+  const sees = (k: string) => token === 'user-all' && (k in ISSUES || k === 'OPS-7');
+  return {
+    issue: async (k) => (sees(k) ? { id: '1', key: k, type: 'Story', ...(ISSUES[k] ?? { summary: 'Checkout API health endpoint answers', description: '' }) } : undefined),
+    visible: async (keys) => new Set(keys.filter(sees)),
+  };
+}
 
 // A stand-in for Jira REST that records what Still Done did.
 const jiraCalls: { method: string; url: string; body?: unknown }[] = [];
@@ -105,6 +119,8 @@ before(async () => {
     onUninstall: async (c) => { uninstalled.push(c); },
     log: (l) => { logs.push(l); },
     actWaitMs: 200,
+    rovo: new RovoActions({ contracts, reconciler, facts: async () => SHOP_FACTS }),
+    jiraAsUser: (_cloudId, token) => fakeReader(token),
     sandbox: {
       actions: { 'stop-app': 'Stop the app', 'upgrade-db': 'Upgrade the database' },
       get consoleEnabled() { return consoleEnabled; },
@@ -308,4 +324,63 @@ test('a slow sandbox action answers 202 at once, and the panel sees it run and e
   assert.equal(afterwards.lastAction.action, 'upgrade-db');
   assert.equal(afterwards.lastAction.ok, false);
   assert.match(afterwards.lastAction.message, /old database is back/);
+});
+
+test('"Ask Still Done": each Rovo action reaches only its own route, and nothing else reaches them', async () => {
+  const call = (path: string, auth: string, body: unknown = { issueKey: 'OPS-9' }, user = 'user-all') =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { authorization: auth, 'x-forge-oauth-user': user }, body: JSON.stringify(body) });
+  const action = (key: string) => fit({ module: key, moduleType: 'core:action', principal: 'user-1' });
+  assert.equal((await call('/rovo/propose', action('propose-checks'))).status, 200);
+  assert.equal((await call('/rovo/explain', action('propose-checks'))).status, 403, 'an action may not call another action\'s route');
+  assert.equal((await call('/rovo/propose', fit())).status, 403, 'the agent connector may not call Rovo routes');
+  assert.equal((await call('/rovo/propose', panelFit())).status, 403, 'the issue panel may not call Rovo routes');
+  assert.equal((await call('/rovo/propose', action('made-up'))).status, 403);
+  assert.equal((await fetch(`${base}/panel/issue`, { method: 'POST', headers: { authorization: action('propose-checks') }, body: '{}' })).status, 403, 'a Rovo action may not call panel routes');
+  const noUser = await fetch(`${base}/rovo/propose`, { method: 'POST', headers: { authorization: action('propose-checks') }, body: '{}' });
+  assert.equal(noUser.status, 400, 'reads Jira only as the asking user');
+  assert.ok(logs.some((l) => /first call: \/rovo\/propose core:action:propose-checks principal=yes systemToken=no userToken=yes/.test(l)));
+});
+
+test('"Ask Still Done" proposes only catalogue checks, from the work item plus what the person said', async () => {
+  const action = fit({ module: 'propose-checks', moduleType: 'core:action', principal: 'user-1' });
+  const ask = async (body: unknown, user = 'user-all') => (await fetch(`${base}/rovo/propose`, {
+    method: 'POST', headers: { authorization: action, 'x-forge-oauth-user': user }, body: JSON.stringify(body) })).json();
+  const r = await ask({ issueKey: 'ops-9', request: 'we must not lose any orders' });
+  assert.equal(r.issueKey, 'OPS-9');
+  assert.deepEqual(r.proposal.map((x: { check: string }) => x.check), ['Postgres runs version 16', 'Table orders has rows']);
+  assert.match(r.howToApprove, /Assign OPS-9 to Still Done/);
+  const asked = await ask({ issueKey: 'OPS-9', request: "also the health endpoint, but don't check the orders table" });
+  assert.deepEqual(asked.proposal.map((x: { check: string }) => x.check), ['Postgres runs version 16', 'App answers /health with 200']);
+  const toc = await ask({ issueKey: 'OPS-10' });
+  assert.deepEqual(toc.proposal, [], 'no check is invented for a docs page');
+  assert.ok(toc.canCheck.some((l: string) => /sign off/.test(l)));
+  const hidden = await ask({ issueKey: 'OPS-9' }, 'user-none');
+  assert.match(hidden.answer, /can't find OPS-9, or you don't have access/);
+  assert.equal(hidden.proposal, undefined, 'nothing about a work item the user can\'t see');
+  const bad = await ask({ issueKey: 'OPS-9; DROP' });
+  assert.match(bad.answer, /not a work item key/);
+});
+
+test('"Ask Still Done" explains, re-checks and lists broken outcomes only for work items the user can see', async () => {
+  const call = async (path: string, key: string, body: unknown, user = 'user-all') => (await fetch(`${base}${path}`, {
+    method: 'POST', headers: { authorization: fit({ module: key, moduleType: 'core:action', principal: 'user-1' }), 'x-forge-oauth-user': user }, body: JSON.stringify(body) })).json();
+  // A contract of its own: a sign-off that holds, so the test needs no network.
+  contracts.save({ id: 'rovo-c1', siteId: SITE, issueKey: 'OPS-7', outcome: 'Team agrees on the rota', type: 'attested',
+    checks: [{ id: 'sign-off', title: 'A person confirms the outcome', kind: 'attestation', validForDays: 30, signedBy: 'user-1', signedAt: new Date().toISOString() }],
+    intervalSec: 3600, version: 1, createdAt: new Date().toISOString() });
+  contracts.supersede(contracts.get('rovo-c1')!);
+  const e = await call('/rovo/explain', 'explain-outcome', { issueKey: 'OPS-7' });
+  assert.equal(e.issueKey, 'OPS-7');
+  assert.equal(e.outcome, 'Team agrees on the rota');
+  assert.ok(e.outcome && Array.isArray(e.checks) && e.checks.length >= 1);
+  const none = await call('/rovo/explain', 'explain-outcome', { issueKey: 'OPS-9' });
+  assert.match(none.answer, /no outcome contract/);
+  const c = await call('/rovo/check', 'check-now', { issueKey: 'OPS-7' });
+  assert.equal(c.checkedNow, true);
+  assert.equal(c.state, 'holds');
+  assert.equal(c.checks[0].result, 'pass');
+  const mine = await call('/rovo/broken', 'list-broken', {});
+  const theirs = await call('/rovo/broken', 'list-broken', {}, 'user-none');
+  assert.ok(Array.isArray(mine.items) && Array.isArray(theirs.items));
+  assert.equal(theirs.items.length, 0, 'a user sees no broken outcomes on work items they can\'t see');
 });

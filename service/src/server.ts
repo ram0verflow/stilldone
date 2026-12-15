@@ -6,6 +6,7 @@ import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
 import type { ContractStore } from './contract/store.js';
 import { drainOutbox, JiraClient } from './jira/client.js';
 import type { Outbox } from './jira/outbox.js';
+import { NotVisible, ROVO_ACTIONS, type JiraReader, type RovoActions } from './rovo/actions.js';
 import { cloudIdFromAri, type InstallationStore } from './tenants.js';
 
 /** The issue panel's module key in forge/manifest.yml. */
@@ -35,6 +36,10 @@ export interface ServerDeps {
   /** Called when a site uninstalls; should remove its sandbox. */
   onUninstall?: (cloudId: string) => Promise<void>;
   sandbox?: SandboxApi;
+  /** The native Rovo agent's actions ("Ask Still Done"). */
+  rovo?: RovoActions;
+  /** Reads Jira as the user who asked (their x-forge-oauth-user token). */
+  jiraAsUser?: (cloudId: string, userToken: string) => JiraReader;
   clock?: () => Date;
   log?: (line: string) => void;
   /**
@@ -118,7 +123,12 @@ export function createServer(d: ServerDeps): http.Server {
     if (panelRoute !== who.fromUi || (panelRoute && who.key !== PANEL_MODULE_KEY)) {
       throw new Forbidden(`${who.type || 'unknown'}:${who.key || 'unknown'} may not call ${path}`);
     }
-    const shape = `${path} ${who.type}:${who.key} principal=${claims.principal ? 'yes' : 'no'} systemToken=${req.headers['x-forge-oauth-system'] ? 'yes' : 'no'}`;
+    // Rovo actions run with the user's words as input, so each may reach only its own route.
+    const rovoRoute = path.startsWith('/rovo/');
+    if (rovoRoute !== (who.type === 'core:action') || (rovoRoute && ROVO_ACTIONS[who.key] !== path)) {
+      throw new Forbidden(`${who.type || 'unknown'}:${who.key || 'unknown'} may not call ${path}`);
+    }
+    const shape = `${path} ${who.type}:${who.key} principal=${claims.principal ? 'yes' : 'no'} systemToken=${req.headers['x-forge-oauth-system'] ? 'yes' : 'no'} userToken=${req.headers['x-forge-oauth-user'] ? 'yes' : 'no'}`;
     if (!seenModules.has(shape)) { seenModules.add(shape); log(`first call: ${shape}`); }
     // The token is proof of installation, so a missed install event can't lock a site out.
     if (!d.installs.isActive(cloudId)) {
@@ -226,6 +236,27 @@ export function createServer(d: ServerDeps): http.Server {
         } catch (e) {
           return send(res, 400, { error: e instanceof Error ? e.message : 'console failed' });
         }
+      }
+
+      if (path.startsWith('/rovo/')) {
+        const { claims, cloudId } = await authed(req, path);
+        if (!d.rovo) return send(res, 404, { error: 'not found' });
+        const userToken = req.headers['x-forge-oauth-user'];
+        if (typeof userToken !== 'string' || !userToken) return send(res, 400, { error: 'Still Done needs to read Jira as you, and no user token came with this request.' });
+        const body = await readJson<{ issueKey?: unknown; request?: unknown }>(req);
+        const issueKey = String(body.issueKey ?? claims.context?.jira?.issueKey ?? '').trim().toUpperCase();
+        const request = typeof body.request === 'string' ? body.request.slice(0, 2000) : '';
+        const jira = (d.jiraAsUser ?? ((c, t) => new JiraClient({ cloudId: c, token: t })))(cloudId, userToken);
+        try {
+          if (path === '/rovo/propose') return send(res, 200, await d.rovo.propose(cloudId, issueKey, request, jira));
+          if (path === '/rovo/explain') return send(res, 200, await d.rovo.explain(cloudId, issueKey, jira));
+          if (path === '/rovo/check') return send(res, 200, await d.rovo.checkNow(cloudId, issueKey, jira));
+          if (path === '/rovo/broken') return send(res, 200, await d.rovo.broken(cloudId, jira));
+        } catch (e) {
+          if (e instanceof NotVisible) return send(res, 200, { answer: e.message });
+          throw e;
+        }
+        return send(res, 404, { error: 'not found' });
       }
 
       return send(res, 404, { error: 'not found' });

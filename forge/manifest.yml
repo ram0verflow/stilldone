@@ -32,6 +32,89 @@ modules:
       resolver:
         endpoint: panel-endpoint
 
+  # "Ask Still Done": a native Rovo agent. Rovo's model reads what the person
+  # says; every answer comes from these actions, which use only the check
+  # catalogue, the site's sandbox and stored contracts. Approval still happens
+  # by assigning the work item to Still Done (the agent connector above).
+  rovo:agent:
+    - key: ask-still-done
+      name: Ask Still Done
+      description: Proposes and explains outcome contracts for Jira work items, checks them on request, and lists outcomes that stopped being true.
+      icon: resource:agent-resources;icons/still-done.svg
+      prompt: >
+        You are Ask Still Done. Still Done keeps Jira work honest: an outcome
+        contract is a short list of checks that prove a work item is really
+        done, re-checked after Done, and the work item reopens itself with
+        evidence when the outcome stops being true.
+
+        Always answer from the actions, never from your own knowledge:
+        - To suggest what "done" should mean, call propose-checks with the work
+          item key and the person's own words. Show the proposal as a numbered
+          list with each check's reason, then tell them how to approve.
+        - To say what done means for a work item, whether it holds, or why it
+          reopened, call explain-outcome.
+        - To check now, call check-now.
+        - For what is broken right now, call list-broken.
+        If no work item key is given and the page shows one, use that one.
+        Never invent, rename or reword checks; if an action returns no
+        checks, say so and show what it says can be checked. Keep answers
+        short and plain. If an action says the person can't see a work item,
+        say only that.
+      conversationStarters:
+        - What should done mean for this work item?
+        - Is this work item still done?
+        - What is broken right now?
+      actions:
+        - propose-checks
+        - explain-outcome
+        - check-now
+        - list-broken
+
+  action:
+    - key: propose-checks
+      name: Propose checks
+      endpoint: rovo-propose-endpoint
+      actionVerb: GET
+      description: Proposes checks that prove a Jira work item's outcome is true, from the work item and what the person says done should mean.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The Jira work item key, for example MOBL-61.
+        request:
+          title: What done means
+          type: string
+          required: false
+          description: The person's own words about what done should mean.
+    - key: explain-outcome
+      name: Explain outcome
+      endpoint: rovo-explain-endpoint
+      actionVerb: GET
+      description: Says what done means for a Jira work item, whether its outcome holds right now, each check's latest result, and when it last broke.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The Jira work item key, for example MOBL-61.
+    - key: check-now
+      name: Check now
+      endpoint: rovo-check-endpoint
+      actionVerb: GET
+      description: Runs a Jira work item's outcome checks now and reports each result.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The Jira work item key, for example MOBL-61.
+    - key: list-broken
+      name: List broken outcomes
+      endpoint: rovo-broken-endpoint
+      actionVerb: GET
+      description: Lists the work items on this site whose outcomes don't hold right now, with the failing checks.
+
   trigger:
     - key: installed-trigger
       endpoint: installed-endpoint
@@ -51,6 +134,34 @@ modules:
       interval: fiveMinute
 
   endpoint:
+    - key: rovo-propose-endpoint
+      remote: still-done-remote
+      route:
+        path: /rovo/propose
+      auth:
+        appUserToken:
+          enabled: true
+    - key: rovo-explain-endpoint
+      remote: still-done-remote
+      route:
+        path: /rovo/explain
+      auth:
+        appUserToken:
+          enabled: true
+    - key: rovo-check-endpoint
+      remote: still-done-remote
+      route:
+        path: /rovo/check
+      auth:
+        appUserToken:
+          enabled: true
+    - key: rovo-broken-endpoint
+      remote: still-done-remote
+      route:
+        path: /rovo/broken
+      auth:
+        appUserToken:
+          enabled: true
     - key: a2a-json-rpc-endpoint
       remote: still-done-remote
       route:

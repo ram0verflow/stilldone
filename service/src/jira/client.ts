@@ -1,5 +1,6 @@
 // Minimal Jira REST client for the writes Still Done makes: comments and
 // transitions. Uses the app system token so changes show as the app.
+import { adfText } from '../rovo/actions.js';
 import type { Outbox, OutboxItem } from './outbox.js';
 
 export interface JiraClientOptions {
@@ -39,6 +40,28 @@ export class JiraClient {
 
   addComment(issueKey: string, text: string): Promise<unknown> {
     return this.call('POST', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`, { body: adf(text) });
+  }
+
+  /**
+   * The work item as this token's user sees it (use a user token for that),
+   * or undefined when it doesn't exist or the user can't see it.
+   */
+  async issue(issueKey: string): Promise<{ id: string; key: string; summary: string; description: string; type: string } | undefined> {
+    let r: { id?: string; key?: string; fields?: { summary?: string; description?: unknown; issuetype?: { name?: string } } } | undefined;
+    try {
+      r = (await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=summary,description,issuetype`)) as typeof r;
+    } catch (e) {
+      if (/HTTP (401|403|404)\b/.test((e as Error).message)) return undefined;
+      throw e;
+    }
+    if (!r?.key) return undefined;
+    return { id: r.id ?? '', key: r.key, summary: r.fields?.summary ?? '', description: adfText(r.fields?.description).trim(), type: r.fields?.issuetype?.name ?? '' };
+  }
+
+  /** Which of these work items this token's user can see. */
+  async visible(issueKeys: string[]): Promise<Set<string>> {
+    const seen = await Promise.all(issueKeys.slice(0, 50).map(async (k) => ((await this.issue(k)) ? k : undefined)));
+    return new Set(seen.filter((k): k is string => !!k));
   }
 
   /** The work item's status name and category key (new, indeterminate, done). */

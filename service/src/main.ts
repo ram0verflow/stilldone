@@ -18,6 +18,7 @@ import { ContractStore } from './contract/store.js';
 import { openDb } from './db.js';
 import { Outbox } from './jira/outbox.js';
 import { ACTIONS, BIN_DIR, CapacityError, SandboxManager, type ActionName } from './sandbox/manager.js';
+import { RovoActions } from './rovo/actions.js';
 import { createServer } from './server.js';
 import { InstallationStore, sandboxUsage } from './tenants.js';
 
@@ -68,8 +69,23 @@ const recheck = (siteId: string) => {
   for (const c of contracts.bySite(siteId)) void reconciler.check(c.id).catch((e) => console.error('check failed', e));
 };
 
+/**
+ * Facts for "Ask Still Done": the sandbox's own when it answers, else the
+ * template's (every sandbox starts with table orders), so a first question
+ * doesn't wait half a minute for a cold sandbox; that starts in the background.
+ */
+const rovoFacts = async (siteId: string): Promise<SandboxFacts> => {
+  try {
+    return await readFacts(await sandboxes.targets(siteId));
+  } catch {
+    void sandboxes.ensure(siteId).catch(() => {});
+    return { tables: ['orders'], routes: TEMPLATE_ROUTES, backups: true };
+  }
+};
+
 const server = createServer({
   agent, installs, contracts, outbox, tasks,
+  rovo: new RovoActions({ contracts, reconciler, facts: rovoFacts }),
   verify: (h) => verifyFit(h, { appId, keys: jwksKeySource() }),
   onActivity: (cloudId) => {
     if (sandboxes.has(cloudId)) { sandboxes.touch(cloudId); return; }
