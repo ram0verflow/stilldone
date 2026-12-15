@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import pg from 'pg';
 import { describe, satisfies } from './expect.js';
-import type { AttestationCheck, Check, Evidence, ExecCheck, HttpCheck, JiraCheck, SqlCheck } from './types.js';
+import { fetchPublic } from './public.js';
+import type { AttestationCheck, Check, Evidence, ExecCheck, HttpCheck, JiraCheck, SqlCheck, UrlCheck } from './types.js';
 
 /**
  * Where a check's `target` lives. Sandboxes implement this per Jira site.
@@ -17,6 +18,8 @@ export interface TargetResolver {
   jira?(): JiraView;
   /** The state of another work item's active contract on the same site, for roll-up. */
   outcomeOf?(issueKey: string): string | undefined;
+  /** Fetches a public address; tests stand in for the internet here. */
+  fetchPublic?: typeof fetchPublic;
 }
 
 /** What Jira checks read. */
@@ -61,6 +64,7 @@ type Partial = Pick<Evidence, 'ok' | 'observed' | 'expected'> & { error?: string
 function dispatch(check: Check, t: TargetResolver, now: Date): Promise<Partial> {
   switch (check.kind) {
     case 'http': return runHttp(check, t);
+    case 'url': return runUrl(check, t);
     case 'sql': return runSql(check, t);
     case 'exec': return runExec(check, t);
     case 'attestation': return Promise.resolve(runAttestation(check, now));
@@ -71,6 +75,7 @@ function dispatch(check: Check, t: TargetResolver, now: Date): Promise<Partial> 
 function expectedText(check: Check): string {
   switch (check.kind) {
     case 'http': return httpExpected(check);
+    case 'url': return httpExpected(check);
     case 'sql': return describe(check.expect);
     case 'exec': return execExpected(check);
     case 'attestation': return `signed within the last ${check.validForDays} days`;
@@ -78,7 +83,7 @@ function expectedText(check: Check): string {
   }
 }
 
-function httpExpected(c: HttpCheck): string {
+function httpExpected(c: HttpCheck | UrlCheck): string {
   const parts = [`HTTP ${c.expectStatus ?? 200}`];
   if (c.bodyIncludes) parts.push(`body has "${c.bodyIncludes}"`);
   if (c.maxLatencyMs) parts.push(`≤ ${c.maxLatencyMs} ms`);
@@ -125,6 +130,18 @@ async function runHttp(c: HttpCheck, t: TargetResolver): Promise<Partial> {
   const observed = [`HTTP ${res.status}`];
   if (c.bodyIncludes) observed.push(bodyOk ? `body has "${c.bodyIncludes}"` : `body lacks "${c.bodyIncludes}"`);
   if (c.maxLatencyMs) observed.push(`${latency} ms`);
+  return { ok: statusOk && bodyOk && fastOk, observed: observed.join(', '), expected: httpExpected(c) };
+}
+
+async function runUrl(c: UrlCheck, t: TargetResolver): Promise<Partial> {
+  const res = await (t.fetchPublic ?? fetchPublic)(c.url, c.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const statusOk = res.status === (c.expectStatus ?? 200);
+  const bodyOk = !c.bodyIncludes || res.body.includes(c.bodyIncludes);
+  const fastOk = !c.maxLatencyMs || res.ms <= c.maxLatencyMs;
+  const observed = [`HTTP ${res.status}`];
+  if (res.location && res.status >= 300 && res.status < 400) observed.push(`redirects to ${clip(res.location, 80)} (not followed)`);
+  if (c.bodyIncludes) observed.push(bodyOk ? `body has "${c.bodyIncludes}"` : `body lacks "${c.bodyIncludes}"`);
+  if (c.maxLatencyMs) observed.push(`${res.ms} ms`);
   return { ok: statusOk && bodyOk && fastOk, observed: observed.join(', '), expected: httpExpected(c) };
 }
 

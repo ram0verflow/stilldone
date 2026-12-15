@@ -29,6 +29,18 @@ export interface HttpCheck extends CheckBase {
   maxLatencyMs?: number;
 }
 
+/**
+ * A GET to a public https address a person named, e.g. their real shop's
+ * health page. See public.ts for what may be reached.
+ */
+export interface UrlCheck extends CheckBase {
+  kind: 'url';
+  url: string;
+  expectStatus?: number;
+  bodyIncludes?: string;
+  maxLatencyMs?: number;
+}
+
 /** A SQL query whose first column of the first row is compared. */
 export interface SqlCheck extends CheckBase {
   kind: 'sql';
@@ -69,7 +81,7 @@ export interface JiraCheck extends CheckBase {
   issueKey: string;
 }
 
-export type Check = HttpCheck | SqlCheck | ExecCheck | AttestationCheck | JiraCheck;
+export type Check = HttpCheck | UrlCheck | SqlCheck | ExecCheck | AttestationCheck | JiraCheck;
 
 export interface Contract {
   id: string;

@@ -8,6 +8,7 @@
 // contents" can't become `select count(*) from of`, and nothing the ticket says
 // is ever pasted into SQL or a URL. When nothing matches, the agent asks
 // instead of guessing. No AI: the same ticket always gets the same draft.
+import { publicUrl } from '../contract/public.js';
 import type { Check, Contract, DoneType } from '../contract/types.js';
 
 export interface DraftInput {
@@ -80,6 +81,9 @@ const BUGS = /\b(bugs?|defects?)\b/i;
 /** Work item types whose done is their children's done. */
 const PARENT_TYPES = /^(epic|initiative|campaign|feature|theme|program)$/i;
 
+/** A web address in text. Only https ones become checks; see public.ts. */
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`|]+/gi;
+
 export const DEFAULT_INTERVAL_SEC = 60;
 
 /** A probe from the catalogue, ready to become a check. */
@@ -114,6 +118,14 @@ export const probes = {
     if (maxMs) check.maxLatencyMs = maxMs;
     return { check, why: maxMs ? `The app must answer ${path} within ${maxMs} ms.` : `The app must answer ${path}.` };
   },
+  url(url: string, maxMs?: number): Probe {
+    const u = new URL(url);
+    const slug = `${u.hostname}${u.pathname}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+    const check: Check = { id: `url-${slug}`, title: `${u.hostname}${u.pathname === '/' ? '' : u.pathname} answers 200${maxMs ? ` within ${maxMs} ms` : ''}`,
+      kind: 'url', url, expectStatus: 200 };
+    if (maxMs) check.maxLatencyMs = maxMs;
+    return { check, why: `The work item names ${url}, so it must answer 200${maxMs ? ` within ${maxMs} ms` : ''}. It is checked from the internet, as a customer would reach it.` };
+  },
   backupRestores(): Probe {
     return {
       check: { id: 'backup-restores', title: 'Latest backup restores into a scratch database', kind: 'exec', target: TARGETS.db,
@@ -142,16 +154,33 @@ export const probes = {
 };
 
 /** What the text asks for, split into what to check and what to leave out. */
-export interface Mentions { wanted: Probe[]; unwanted: string[] }
+export interface Mentions {
+  wanted: Probe[];
+  unwanted: string[];
+  /** Web addresses that won't be checked, with the reason. */
+  refused?: string[];
+}
 
 /**
  * Reads the probes a piece of text mentions, using only what the sandbox has.
  * A mention in a negated clause ("don't check the health endpoint") lands in
  * `unwanted` instead.
  */
-export function mentions(text: string, facts: SandboxFacts, item: WorkItemFacts = {}): Mentions {
+export function mentions(input: string, facts: SandboxFacts, item: WorkItemFacts = {}): Mentions {
   const wanted: Probe[] = [];
   const unwanted: string[] = [];
+  let text = input;
+  // Web addresses first: their dots would otherwise split clauses. Each
+  // becomes a placeholder, so "https://x/health" doesn't also name /health.
+  const urls: string[] = [];
+  const refused: string[] = [];
+  text = text.replace(URL_IN_TEXT, (m) => {
+    const raw = m.replace(/[.,;:!?)\]'"]+$/, '');
+    const ok = publicUrl(raw);
+    if ('refused' in ok) { refused.push(`${raw}: ${ok.refused}`); return ' '; }
+    if (!urls.includes(ok.url)) urls.push(ok.url);
+    return ` webaddress${urls.indexOf(ok.url)} `;
+  });
   const ms = /(\d{2,5})\s*ms\b/i.exec(text);
   const maxMs = ms ? Number(ms[1]) : undefined;
   for (const clause of text.split(/[.;\n]|,\s*(?:but|and)\b|\bbut\b/i)) {
@@ -165,10 +194,14 @@ export function mentions(text: string, facts: SandboxFacts, item: WorkItemFacts 
       if (tableWord(t).test(clause)) found.push(probes.tableRows(t, LOSS.test(clause) ? facts.rowCounts?.[t] : undefined));
     }
     for (const r of facts.routes) if (r !== '/' && clause.includes(r)) found.push(probes.route(r, maxMs));
-    for (const [re, route] of ROUTE_WORDS) {
+    // A clause that names a web address is about that address, not the sandbox app.
+    for (const [re, route] of /\bwebaddress\d+\b/.test(clause) ? [] : ROUTE_WORDS) {
       if (re.test(clause) && facts.routes.includes(route)) found.push(probes.route(route, maxMs ?? (re === FAST ? FAST_DEFAULT_MS : undefined)));
     }
     if (facts.backups && BACKUP.test(clause)) found.push(probes.backupRestores());
+    for (const [i, u] of urls.entries()) {
+      if (new RegExp(`\\bwebaddress${i}\\b`).test(clause)) found.push(probes.url(u, maxMs ?? (FAST.test(clause) ? FAST_DEFAULT_MS : undefined)));
+    }
     for (const p of found) {
       if (negated) unwanted.push(p.check.id);
       else if (!wanted.some((w) => w.check.id === p.check.id)) wanted.push(p);
@@ -180,7 +213,7 @@ export function mentions(text: string, facts: SandboxFacts, item: WorkItemFacts 
     wanted.unshift(probes.childrenDone(item.issueKey!));
   }
   // Same check from several clauses (e.g. two latencies): the first one wins.
-  return { wanted: wanted.filter((p) => !unwanted.includes(p.check.id)), unwanted };
+  return { wanted: wanted.filter((p) => !unwanted.includes(p.check.id)), unwanted, ...(refused.length ? { refused } : {}) };
 }
 
 /**
@@ -221,6 +254,7 @@ export function menu(facts: SandboxFacts): string[] {
     ...facts.routes.filter((r) => r !== '/').map((r) => `- the app answers ${r}, optionally within a time, e.g. "${r} within 300 ms"`),
   ];
   if (facts.backups) lines.push('- the latest backup restores, e.g. "backups restore"');
+  lines.push('- a public https address answers, e.g. "https://shop.example.com/health within 300 ms"');
   lines.push('- or a person signs off: reply "sign off"');
   return lines;
 }

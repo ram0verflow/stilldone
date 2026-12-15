@@ -51,10 +51,11 @@ export class RovoActions {
   async propose(siteId: string, issueKey: string, request: string, jira: JiraReader) {
     const issue = await this.visibleIssue(issueKey, jira);
     const facts = await this.o.facts(siteId);
-    const { wanted, unwanted } = mentions([issue.summary, issue.description, request].join('\n'), facts, { issueKey: issue.key, issueType: issue.type });
+    const { wanted, unwanted, refused } = mentions([issue.summary, issue.description, request].join('\n'), facts, { issueKey: issue.key, issueType: issue.type });
     const current = this.activeContract(siteId, issue.key);
     const base = {
       issueKey: issue.key, summary: issue.summary,
+      ...(refused?.length ? { notChecked: refused.map((r) => `Won't check ${r}`) } : {}),
       ...(current ? { existingContract: `${issue.key} already has an approved contract: ${current.outcome}. Approving a new one replaces it.` } : {}),
     };
     if (!wanted.length) {
