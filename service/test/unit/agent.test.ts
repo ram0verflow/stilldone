@@ -79,8 +79,8 @@ test('only a bare approval approves; anything else is an edit (audit H9)', async
   assert.equal(edited.status.state, 'TASK_STATE_INPUT_REQUIRED', 'not approved');
   assert.match(text(edited), /added "Table orders has rows"/);
   const removed = await say(s, d.contextId, "don't check the health endpoint");
-  assert.match(text(removed), /removed 1 check/);
-  assert.doesNotMatch(text(removed), /\/health with 200/);
+  assert.match(text(removed), /removed "App answers \/health/);
+  assert.doesNotMatch(text(removed), /^\d+\. App answers \/health/m);
   const every = await say(s, d.contextId, 'every 5 min');
   assert.match(text(every), /every 5 min/);
   const confused = await say(s, d.contextId, 'hmm what about the weather');
@@ -96,8 +96,8 @@ test('remove N drops that check', async () => {
   const s = setup();
   const d = await drafted(s, 'OPS-3', 'Upgrade Postgres to 16, keep table orders');
   const r = await say(s, d.contextId, 'remove 2');
-  assert.match(text(r), /Removed 1 check/);
-  assert.doesNotMatch(text(r), /Table orders/);
+  assert.match(text(r), /^Removed "Table orders has rows"\./m, 'says which check went');
+  assert.doesNotMatch(text(r), /^\d+\. Table orders/m, 'and the draft no longer lists it');
 });
 
 test('when nothing can be checked, it asks instead of guessing; "sign off" makes it attested', async () => {

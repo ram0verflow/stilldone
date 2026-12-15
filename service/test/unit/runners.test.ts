@@ -85,7 +85,7 @@ test('attestation expires', async () => {
   const now = new Date('2026-12-14T00:00:00Z');
   const fresh = await runCheck({ id: 'a', title: 'a', kind: 'attestation', validForDays: 30, signedBy: 'Dana', signedAt: '2026-12-01T00:00:00Z' }, targets(), now);
   assert.equal(fresh.ok, true);
-  assert.equal(fresh.observed, 'signed by Dana 13 days ago');
+  assert.equal(fresh.observed, 'signed 13 days ago');
   const stale = await runCheck({ id: 'a', title: 'a', kind: 'attestation', validForDays: 7, signedBy: 'Dana', signedAt: '2026-12-01T00:00:00Z' }, targets(), now);
   assert.equal(stale.ok, false);
   const unsigned = await runCheck({ id: 'a', title: 'a', kind: 'attestation', validForDays: 7 }, targets(), now);

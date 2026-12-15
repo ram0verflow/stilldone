@@ -176,7 +176,9 @@ function runAttestation(c: AttestationCheck, now: Date): Partial {
   const expected = `signed within the last ${c.validForDays} days`;
   if (!c.signedAt || !c.signedBy) return { ok: false, observed: 'not signed', expected };
   const ageDays = (now.getTime() - new Date(c.signedAt).getTime()) / 86_400_000;
-  const observed = `signed by ${c.signedBy} ${Math.floor(ageDays)} days ago`;
+  // Who signed is on the contract (approvedBy); a raw account id reads badly in a comment.
+  const days = Math.floor(ageDays);
+  const observed = `signed ${days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`}`;
   return { ok: ageDays <= c.validForDays, observed, expected };
 }
 

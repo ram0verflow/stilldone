@@ -300,7 +300,8 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
     const idx = new Set([...remove[1]!.matchAll(/\d+/g)].map((m) => Number(m[0]) - 1));
     const kept = p.probes.filter((_, i) => !idx.has(i));
     if (kept.length === p.probes.length) return { pending: p, note: `There is no check ${[...idx].map((i) => i + 1).join(', ')}.` };
-    return { pending: { ...p, probes: kept }, note: `Removed ${p.probes.length - kept.length} check(s).` };
+    const gone = p.probes.filter((_, i) => idx.has(i)).map((x) => `"${x.check.title}"`);
+    return { pending: { ...p, probes: kept }, note: `Removed ${gone.join(', ')}.` };
   }
   const every = /^(?:check\s+)?(?:every|interval)\s+(\d+)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)$/i.exec(t);
   if (every) {
@@ -314,6 +315,7 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   }
   const m = mentions(t, facts);
   let next = p.probes.filter((x) => !m.unwanted.includes(x.check.id));
+  const removedTitles = p.probes.filter((x) => m.unwanted.includes(x.check.id)).map((x) => `"${x.check.title}"`);
   const removed = p.probes.length - next.length;
   const added = m.wanted.filter((w) => !next.some((x) => x.check.id === w.check.id));
   next = [...next.filter((x) => x.check.kind !== 'attestation' || !added.length), ...added];
@@ -322,7 +324,7 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   }
   const parts = [];
   if (added.length) parts.push(`added ${added.map((a) => `"${a.check.title}"`).join(', ')}`);
-  if (removed) parts.push(`removed ${removed} check(s)`);
+  if (removed) parts.push(`removed ${removedTitles.join(', ')}`);
   return { pending: { ...p, probes: next }, note: `Changed: ${parts.join('; ')}.` };
 }
 
