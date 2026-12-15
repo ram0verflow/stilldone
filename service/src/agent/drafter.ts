@@ -130,12 +130,13 @@ export function mentions(text: string, facts: SandboxFacts): Mentions {
 /**
  * How a text names a table: its name, or for a plural name the singular too
  * ("keep every order" names table orders), but not the idioms "in order to"
- * or "order of". Table names are plain identifiers read from the catalogue.
+ * or "order of", and not "order count", which names the /orders/count route
+ * (so "don't bother with the order count endpoint" doesn't drop the table). Table names are plain identifiers read from the catalogue.
  */
 function tableWord(t: string): RegExp {
   const singular = /^[a-z_][a-z0-9_]*[a-z]s$/.test(t) && t.length > 3 ? t.slice(0, -1) : '';
   return singular
-    ? new RegExp(`\\b${t}\\b|(?<!\\bin\\s)\\b${singular}\\b(?!\\s+(?:to|of)\\b)`, 'i')
+    ? new RegExp(`\\b${t}\\b(?!\\s+counts?\\b)|(?<!\\bin\\s)\\b${singular}\\b(?!\\s+(?:to|of|counts?)\\b)`, 'i')
     : new RegExp(`\\b${t}\\b`, 'i');
 }
 

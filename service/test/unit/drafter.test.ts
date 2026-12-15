@@ -73,3 +73,9 @@ test('a table is named in the singular too, but not by "in order to"', async () 
   assert.deepEqual(await ids('Update postgres to v16', 'in order to speed things up'), ['pg-version']);
   assert.deepEqual(await ids('Fix the order of the menu items'), []);
 });
+
+test('leaving out the order count endpoint keeps the orders table (live epic MOBL-68)', async () => {
+  const d = await ids('Shop platform ready for the holiday peak',
+    "Upgrade Postgres to 16 and keep every order.\nThe shop API health endpoint answers within 300 ms.\nNightly backups must restore.\nDon't bother with the order count endpoint.");
+  assert.deepEqual(d.sort(), ['backup-restores', 'http-health', 'pg-version', 'rows-orders']);
+});
