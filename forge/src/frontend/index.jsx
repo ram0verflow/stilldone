@@ -2,7 +2,7 @@
 // menu and (under gVisor) a console for their own sandbox. The server takes
 // the work item from the signed Forge token, not from what we send.
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Box, Button, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Text, TextArea } from '@forge/react';
+import ForgeReconciler, { Box, Button, CodeBlock, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Text, TextArea } from '@forge/react';
 import { invokeRemote } from '@forge/bridge';
 
 const call = async (path, body = {}) => {
@@ -70,18 +70,21 @@ function Console() {
   const [input, setInput] = useState('');
   const [out, setOut] = useState('');
   const run = async (k) => {
+    if (!input.trim()) { setOut('Type a query or command first.'); return; }
     setOut('…');
     try { const r = await call('/panel/console', { kind: k, input, service: 'db' }); setOut(r.output); } catch (e) { setOut(String(e.message ?? e)); }
   };
   return (
     <Stack space="space.100">
       <Heading size="xsmall">Console (your sandbox only)</Heading>
-      <TextArea value={input} onChange={(e) => setInput(e.target.value)} placeholder="select count(*) from orders;" />
+      {/* Uncontrolled: with value= the panel's round trip per keystroke dropped
+          typed characters (typing a query left only ";"). */}
+      <TextArea onChange={(e) => setInput(e.target.value)} placeholder="select count(*) from orders;" />
       <Inline space="space.100">
         <Button spacing="compact" onClick={() => run('sql')}>Run SQL</Button>
         <Button spacing="compact" onClick={() => run('shell')}>Run shell</Button>
       </Inline>
-      {out && <Text>{out}</Text>}
+      {out && <CodeBlock text={out} language="text" />}
     </Stack>
   );
 }
