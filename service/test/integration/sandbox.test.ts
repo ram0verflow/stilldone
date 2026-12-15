@@ -12,6 +12,13 @@ import { bridgeFor, ConsoleDisabled, prefixFor, SandboxManager } from '../../src
 
 const dockerOk = (() => { try { execFileSync('docker', ['info'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 const sh = (args: string[]) => { try { return { ok: true, out: execFileSync('docker', args, { stdio: 'pipe', timeout: 30_000 }).toString().trim() }; } catch (e) { return { ok: false, out: String((e as { stderr?: Buffer }).stderr ?? e) }; } };
+/**
+ * Checks reach sandboxes by container IP, as the service does on its Linux
+ * host. Docker on macOS (Docker Desktop, colima) runs containers in a VM whose
+ * IPs the Mac can't route to, so those tests only run on Linux.
+ */
+const ipOk = process.platform === 'linux';
+const NO_IP = 'container IPs are not reachable from this host (Docker on macOS); run on Linux';
 
 const health: Check = { id: 'h', title: 'App health', kind: 'http', target: 'app', path: '/health', expectStatus: 200, timeoutMs: 5000 };
 const rows: Check = { id: 's', title: 'Orders have rows', kind: 'sql', target: 'db', query: 'select count(*)::int from orders', expect: { op: 'gte', value: 500 }, timeoutMs: 5000 };
@@ -39,6 +46,7 @@ const eventually = async (m: SandboxManager, site: string, c: Check) => {
 
 test('a sandbox starts healthy, is locked down, and the drafter can read it', { timeout: 240_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
+  if (!ipOk) return t.skip(NO_IP);
   await withSandbox('lock', {}, async (m, site) => {
     for (const c of [health, rows, restore]) assert.equal(await ok(m, site, c), true, c.title);
     const px = prefixFor(site);
@@ -62,6 +70,7 @@ test('a sandbox starts healthy, is locked down, and the drafter can read it', { 
 
 test('sandboxes cannot reach each other, the internet, or the host (audit H1)', { timeout: 240_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
+  if (!ipOk) return t.skip(NO_IP);
   const a = `it-iso-a-${process.pid}`, b = `it-iso-b-${process.pid}`;
   const m = new SandboxManager();
   try {
@@ -98,6 +107,7 @@ test('sandboxes cannot reach each other, the internet, or the host (audit H1)', 
 
 test('data survives stop/start and the break-it actions break and repair (audit H2)', { timeout: 300_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
+  if (!ipOk) return t.skip(NO_IP);
   await withSandbox('persist', {}, async (m, site) => {
     await m.act(site, 'stop-db');
     const stopped = await runCheck(rows, await m.targets(site));
@@ -154,6 +164,7 @@ test('the console is off without gVisor, and stays inside the sandbox when allow
 
 test('a missing sandbox is inconclusive, and the upgrade to 16 keeps the data', { timeout: 300_000 }, async (t) => {
   if (!dockerOk) return t.skip('docker not available');
+  if (!ipOk) return t.skip(NO_IP);
   const m = new SandboxManager();
   await assert.rejects(m.targets('never-created'), /no sandbox/);
   await withSandbox('upgrade', {}, async (mm, site) => {
