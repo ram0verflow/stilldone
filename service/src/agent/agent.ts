@@ -128,7 +128,11 @@ export class StillDoneAgent {
       ].join('\n'));
     } else if (e.type === 'restored') {
       this.o.outbox.add(c.siteId, c.issueKey, 'close',
-        [`Still Done: the outcome holds again after ${humanSec(e.brokenForSec)}.`, `Outcome: ${c.outcome}`, '', evidence].join('\n'));
+        [
+          // Say when it broke: a short break can be fixed before its reopen
+          // goes out, and then this is the first the reader hears of it.
+          `Still Done: the outcome holds again. It stopped being true at ${when(new Date(Date.parse(e.verdict.at) - e.brokenForSec * 1000).toISOString())} and was broken for ${humanSec(e.brokenForSec)}.`,
+          `Outcome: ${c.outcome}`, '', evidence].join('\n'));
     }
   }
 
