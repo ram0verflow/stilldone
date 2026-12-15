@@ -210,7 +210,7 @@ export function createServer(d: ServerDeps): http.Server {
         if (typeof issueKey !== 'string' || !/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey)) return send(res, 400, { error: 'bad issueKey' });
         if (body.issueKey && body.issueKey !== issueKey) return send(res, 403, { error: 'work item mismatch' });
         const items = d.contracts.forIssue(cloudId, issueKey).map((c) => ({
-          contract: c, status: d.contracts.status(c.id) ?? null, history: d.contracts.history(c.id, 20),
+          contract: c, status: d.contracts.status(c.id) ?? null, history: d.contracts.history(c.id, 1),
         }));
         return send(res, 200, {
           issueKey, contracts: items, actions: d.sandbox?.actions ?? {}, console: !!d.sandbox?.consoleEnabled,

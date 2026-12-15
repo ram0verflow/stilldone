@@ -140,7 +140,19 @@ function App() {
   }, [data, busy]);
 
   if (!data && loadError) return <SectionMessage appearance="error"><Text>Still Done couldn't load: {loadError}</Text></SectionMessage>;
-  if (!data) return <Spinner label="Loading Still Done" />;
+  // Drawn as soon as the panel's code runs, while Forge relays the first call
+  // (about 2 s of the load; the server itself answers in about 25 ms).
+  if (!data) {
+    return (
+      <Stack space="space.100">
+        <Inline space="space.100" alignBlock="center">
+          <Spinner size="small" label="Loading Still Done" />
+          <Text>Reading this work item's outcome and its latest evidence…</Text>
+        </Inline>
+        <Text>Still Done keeps checking a work item after it is Done, and reopens it with evidence if the outcome stops being true.</Text>
+      </Stack>
+    );
+  }
 
   const known = new Set(GROUPS.flatMap(([, keys]) => keys));
   const groups = [...GROUPS, ['Other', Object.keys(data.actions).filter((k) => !known.has(k))]]
@@ -153,7 +165,7 @@ function App() {
       {data.contracts.length
         ? data.contracts.map((x) => <Contract key={x.contract.id} {...x} />)
         : <Text>No outcome contract yet. Assign this work item to Still Done to draft one.</Text>}
-      {data.pendingJiraUpdates > 0 && <Text>{plural(data.pendingJiraUpdates, 'update')} to this work item on the way (sent within 5 minutes).</Text>}
+      {data.pendingJiraUpdates > 0 && <Text>{plural(data.pendingJiraUpdates, 'update')} to this work item on the way (usually within a minute).</Text>}
       <Inline space="space.100">
         <Button spacing="compact" appearance="subtle" isDisabled={!!busy} onClick={load}>Refresh</Button>
       </Inline>
@@ -180,4 +192,4 @@ function App() {
   );
 }
 
-ForgeReconciler.render(<React.StrictMode><App /></React.StrictMode>);
+ForgeReconciler.render(<App />);
