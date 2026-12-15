@@ -2,7 +2,7 @@
 // menu and (under gVisor) a console for their own sandbox. The server takes
 // the work item from the signed Forge token, not from what we send.
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Box, Button, ButtonGroup, Heading, Inline, Lozenge, SectionMessage, Spinner, Stack, Text, TextArea } from '@forge/react';
+import ForgeReconciler, { Box, Button, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Text, TextArea } from '@forge/react';
 import { invokeRemote } from '@forge/bridge';
 
 const call = async (path, body = {}) => {
@@ -13,42 +13,74 @@ const call = async (path, body = {}) => {
 
 const tone = { holding: 'success', broken: 'removed', suspect: 'moved', repairing: 'inprogress', not_yet: 'new', unverified: 'default' };
 const label = { holding: 'holds', broken: 'broken', suspect: 'checking again', repairing: 'repairing', not_yet: 'not true yet', unverified: 'not checked yet' };
+const kind = { verified: 'verified', measured: 'measured', attested: 'attested (sign-off)' };
+
+/** The sandbox actions, grouped so each "break" sits next to its "fix". */
+const GROUPS = [
+  ['Database', ['stop-db', 'start-db', 'pause-db', 'unpause-db', 'read-only-db', 'writable-db', 'upgrade-db']],
+  ['App', ['stop-app', 'start-app', 'revoke-app-login', 'restore-app-login']],
+  ['Data and backups', ['drop-orders', 'delete-orders', 'delete-backup', 'take-backup']],
+];
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function ago(iso) {
+  if (!iso) return 'never';
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(iso).toLocaleString();
+}
+
+function every(sec) {
+  return sec >= 3600 ? `${sec / 3600} h` : sec >= 60 ? `${sec / 60} min` : `${sec} s`;
+}
 
 function Contract({ contract, status, history }) {
   const latest = history[0];
   const state = status?.state ?? 'unverified';
   return (
-    <Box>
-      <Inline space="space.100" alignBlock="center">
+    <Stack space="space.100">
+      <Inline space="space.100" alignBlock="center" shouldWrap>
         <Heading size="small">{contract.outcome}</Heading>
-        <Lozenge appearance={tone[state]}>{label[state] ?? state}</Lozenge>
-        <Lozenge>{contract.type}</Lozenge>
+        <Lozenge appearance={tone[state] ?? 'default'} isBold>{label[state] ?? state}</Lozenge>
+        <Lozenge>{kind[contract.type] ?? contract.type}</Lozenge>
       </Inline>
-      {status?.inconclusive && <Text>The sandbox couldn't be checked just now; nothing changes until it can.</Text>}
-      {contract.checks.map((c) => {
+      {status?.inconclusive && (
+        <SectionMessage appearance="warning"><Text>The sandbox couldn't be checked just now, so nothing changes until it can.</Text></SectionMessage>
+      )}
+      {contract.checks.map((c, i) => {
         const e = latest?.evidence.find((x) => x.checkId === c.id);
-        return <Text key={c.id}>{e ? (e.ok ? 'PASS' : 'FAIL') : '…'} {c.title}{e ? ` (saw ${e.observed})` : ''}</Text>;
+        const result = !e ? <Lozenge>not run</Lozenge> : e.ok ? <Lozenge appearance="success">pass</Lozenge> : <Lozenge appearance="removed">fail</Lozenge>;
+        const detail = !e ? '' : e.error && !e.ok ? ` (${e.error})` : ` (saw ${e.observed}${e.expected ? `, expected ${e.expected}` : ''})`;
+        return (
+          <Inline key={c.id} space="space.100" alignBlock="center">
+            {result}
+            <Text>{i + 1}. {c.title}{detail}</Text>
+          </Inline>
+        );
       })}
-      <Text>Checked {status?.checks ?? 0} times; last at {status?.lastCheckedAt ?? 'never'}.</Text>
-    </Box>
+      <Text>Checked {plural(status?.checks ?? 0, 'time')}, last {ago(status?.lastCheckedAt)}. Re-checked every {every(contract.intervalSec)}.</Text>
+    </Stack>
   );
 }
 
 function Console() {
   const [input, setInput] = useState('');
   const [out, setOut] = useState('');
-  const run = async (kind) => {
+  const run = async (k) => {
     setOut('…');
-    try { const r = await call('/panel/console', { kind, input, service: 'db' }); setOut(r.output); } catch (e) { setOut(String(e.message ?? e)); }
+    try { const r = await call('/panel/console', { kind: k, input, service: 'db' }); setOut(r.output); } catch (e) { setOut(String(e.message ?? e)); }
   };
   return (
     <Stack space="space.100">
       <Heading size="xsmall">Console (your sandbox only)</Heading>
       <TextArea value={input} onChange={(e) => setInput(e.target.value)} placeholder="select count(*) from orders;" />
-      <ButtonGroup>
-        <Button onClick={() => run('sql')}>Run SQL</Button>
-        <Button onClick={() => run('shell')}>Run shell</Button>
-      </ButtonGroup>
+      <Inline space="space.100">
+        <Button spacing="compact" onClick={() => run('sql')}>Run SQL</Button>
+        <Button spacing="compact" onClick={() => run('shell')}>Run shell</Button>
+      </Inline>
       {out && <Text>{out}</Text>}
     </Stack>
   );
@@ -56,39 +88,90 @@ function Console() {
 
 function App() {
   const [data, setData] = useState();
-  const [error, setError] = useState();
+  const [loadError, setLoadError] = useState();
+  const [notice, setNotice] = useState();
   const [busy, setBusy] = useState('');
 
   const load = async () => {
-    try { setData(await call('/panel/issue')); setError(undefined); } catch (e) { setError(String(e.message ?? e)); }
+    try { setData(await call('/panel/issue')); setLoadError(undefined); } catch (e) { setLoadError(String(e.message ?? e)); }
   };
   useEffect(() => { load(); }, []);
 
   const act = async (action) => {
+    const name = data.actions[action];
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
     setBusy(action);
+    setNotice({ appearance: 'information', text: `${name}…` });
     try {
-      await call('/panel/act', { action });
-      // The re-check runs on the server right after the action; give it a moment.
-      for (const wait of [1500, 4000, 8000]) { await new Promise((r) => setTimeout(r, wait)); await load(); }
-    } catch (e) { setError(String(e.message ?? e)); }
+      const r = await call('/panel/act', { action });
+      if (r.started) {
+        // Slow actions (the Postgres upgrade takes about a minute) finish on
+        // the server after the call returns; poll until they end.
+        setNotice({ appearance: 'information', text: `${name} is running. This can take a minute or two…` });
+        let last;
+        for (let i = 0; i < 80; i++) {
+          await sleep(3000);
+          const d = await call('/panel/issue');
+          setData(d);
+          if (!d.running) { last = d.lastAction; break; }
+        }
+        if (!last) throw new Error('still running after 4 minutes; refresh later to see how it ended');
+        if (!last.ok) throw new Error(last.message);
+      }
+      setNotice({ appearance: 'information', text: `${name}: done. Re-checking this work item…` });
+      // The re-check runs on the server right after the action, and a failure
+      // is confirmed a few seconds later; refresh a few times to show both.
+      for (const wait of [1500, 4000, 8000]) { await sleep(wait); await load(); }
+      setNotice({ appearance: 'success', text: `${name}: done. The contract above is up to date.` });
+    } catch (e) {
+      setNotice({ appearance: 'error', text: `${name} failed: ${String(e.message ?? e)}` });
+    }
     setBusy('');
   };
 
-  if (error) return <SectionMessage appearance="error"><Text>Still Done couldn't load: {error}</Text></SectionMessage>;
-  if (!data) return <Spinner />;
+  // An action started before this panel opened (another tab, a reload).
+  useEffect(() => {
+    if (!data?.running || busy) return undefined;
+    const t = setTimeout(load, 3000);
+    return () => clearTimeout(t);
+  }, [data, busy]);
+
+  if (!data && loadError) return <SectionMessage appearance="error"><Text>Still Done couldn't load: {loadError}</Text></SectionMessage>;
+  if (!data) return <Spinner label="Loading Still Done" />;
+
+  const known = new Set(GROUPS.flatMap(([, keys]) => keys));
+  const groups = [...GROUPS, ['Other', Object.keys(data.actions).filter((k) => !known.has(k))]]
+    .map(([title, keys]) => [title, keys.filter((k) => data.actions[k])])
+    .filter(([, keys]) => keys.length);
 
   return (
     <Stack space="space.200">
+      {loadError && <SectionMessage appearance="warning"><Text>Couldn't refresh: {loadError}</Text></SectionMessage>}
       {data.contracts.length
         ? data.contracts.map((x) => <Contract key={x.contract.id} {...x} />)
-        : <Text>Assign this work item to Still Done to give it an outcome contract.</Text>}
-      {data.pendingJiraUpdates > 0 && <Text>{data.pendingJiraUpdates} update(s) to this work item are on their way.</Text>}
-      <Heading size="xsmall">Your sandbox</Heading>
-      <ButtonGroup>
-        {Object.entries(data.actions).map(([key, text]) => (
-          <Button key={key} isDisabled={!!busy} onClick={() => act(key)}>{busy === key ? '…' : text}</Button>
-        ))}
-      </ButtonGroup>
+        : <Text>No outcome contract yet. Assign this work item to Still Done to draft one.</Text>}
+      {data.pendingJiraUpdates > 0 && <Text>{plural(data.pendingJiraUpdates, 'update')} to this work item on the way (sent within 5 minutes).</Text>}
+      <Inline space="space.100">
+        <Button spacing="compact" appearance="subtle" isDisabled={!!busy} onClick={load}>Refresh</Button>
+      </Inline>
+      <Box>
+        <Heading size="xsmall">Your sandbox</Heading>
+        <Text>Break or fix the sandbox these checks run against, then watch the contract react.</Text>
+      </Box>
+      {notice && <SectionMessage appearance={notice.appearance}><Text>{notice.text}</Text></SectionMessage>}
+      {!notice && data.running && (
+        <SectionMessage appearance="information"><Text>{data.actions[data.running.action] ?? data.running.action} is running (started {ago(data.running.startedAt)}).</Text></SectionMessage>
+      )}
+      {groups.map(([title, keys]) => (
+        <Stack key={title} space="space.050">
+          <Text>{title}</Text>
+          <Inline space="space.100" rowSpace="space.100" shouldWrap>
+            {keys.map((key) => (
+              <LoadingButton key={key} spacing="compact" isDisabled={(!!busy && busy !== key) || (!busy && !!data.running)} isLoading={busy === key} onClick={() => act(key)}>{data.actions[key]}</LoadingButton>
+            ))}
+          </Inline>
+        </Stack>
+      ))}
       {data.console && <Console />}
     </Stack>
   );
