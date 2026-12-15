@@ -138,6 +138,22 @@ export class ContractStore {
     return rows.map((r) => JSON.parse(r.body) as Contract);
   }
 
+  /**
+   * Makes the site's roll-up contracts due now, after one of their children
+   * changed state. Nothing recurses: a parent that changes in turn makes its
+   * own parent due on its next check, so even a loop in the hierarchy only
+   * means checks on the normal schedule, never a storm.
+   */
+  recheckRollups(siteId: string, exceptId?: string): number {
+    let n = 0;
+    for (const c of this.bySite(siteId)) {
+      if (c.id === exceptId || !c.checks.some((k) => k.kind === 'children')) continue;
+      this.scheduleNext(c.id, 0);
+      n++;
+    }
+    return n;
+  }
+
   scheduleNext(id: string, at: number): void {
     this.db.prepare('UPDATE contracts SET next_check_at = ? WHERE id = ?').run(at, id);
   }

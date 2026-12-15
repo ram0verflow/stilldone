@@ -1,7 +1,16 @@
 import { execFile } from 'node:child_process';
 import pg from 'pg';
 import { describe, satisfies } from './expect.js';
-import type { AttestationCheck, Check, Evidence, ExecCheck, HttpCheck, SqlCheck } from './types.js';
+import type { AttestationCheck, Check, ChildrenCheck, Evidence, ExecCheck, HttpCheck, SqlCheck } from './types.js';
+
+/** A child work item as a roll-up sees it. */
+export interface ChildItem {
+  key: string;
+  /** In a done status category in Jira. */
+  done: boolean;
+  /** The state of the outcome Still Done tracks for it, if any. */
+  outcome?: 'holding' | 'not_yet' | 'broken' | 'unknown';
+}
 
 /**
  * Where a check's `target` lives. Sandboxes implement this per Jira site.
@@ -13,6 +22,11 @@ export interface TargetResolver {
   /** Must connect as a read-only role: checks never change what they check. */
   pgConfig(target: string): pg.ClientConfig;
   container(target: string): string;
+  /**
+   * A work item's children in Jira. Throws TargetUnavailable when Jira can't
+   * be asked right now (no fresh token yet, Jira down).
+   */
+  children?(issueKey: string): Promise<ChildItem[]>;
 }
 
 /** The thing to check against doesn't exist right now (no sandbox, Docker down). */
@@ -54,6 +68,7 @@ function dispatch(check: Check, t: TargetResolver, now: Date): Promise<Partial> 
     case 'sql': return runSql(check, t);
     case 'exec': return runExec(check, t);
     case 'attestation': return Promise.resolve(runAttestation(check, now));
+    case 'children': return runChildren(check, t);
   }
 }
 
@@ -63,7 +78,36 @@ function expectedText(check: Check): string {
     case 'sql': return describe(check.expect);
     case 'exec': return execExpected(check);
     case 'attestation': return `signed within the last ${check.validForDays} days`;
+    case 'children': return childrenExpected(check);
   }
+}
+
+function childrenExpected(c: ChildrenCheck): string {
+  return c.require === 'done' ? 'at least 1 child item, all done' : 'every tracked child outcome holds';
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/** Counts only, never keys: see ChildrenCheck. */
+async function runChildren(c: ChildrenCheck, t: TargetResolver): Promise<Partial> {
+  if (!t.children) throw new TargetUnavailable('Jira is not connected');
+  const kids = await t.children(c.issueKey);
+  const expected = childrenExpected(c);
+  if (c.require === 'done') {
+    const open = kids.filter((k) => !k.done).length;
+    if (!kids.length) return { ok: false, observed: 'no child items', expected };
+    return { ok: open === 0, observed: `${kids.length - open} of ${plural(kids.length, 'child item')} done`, expected };
+  }
+  const tracked = kids.filter((k) => k.outcome && k.outcome !== 'unknown');
+  if (!tracked.length) return { ok: true, observed: 'no child outcomes tracked', expected };
+  const broken = tracked.filter((k) => k.outcome === 'broken').length;
+  const notYet = tracked.filter((k) => k.outcome === 'not_yet').length;
+  const parts = [`${tracked.length - broken - notYet} of ${plural(tracked.length, 'tracked child outcome')} hold`];
+  if (broken) parts.push(`${broken} broken`);
+  if (notYet) parts.push(`${notYet} not true yet`);
+  return { ok: broken + notYet === 0, observed: parts.join(', '), expected };
 }
 
 function httpExpected(c: HttpCheck): string {

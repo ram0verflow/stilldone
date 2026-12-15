@@ -17,6 +17,13 @@ export async function readFacts(targets: TargetResolver): Promise<SandboxFacts> 
     facts.tables = t.rows.map((r) => r.name).filter((n) => IDENT.test(n));
     const v = await client.query<{ v: number }>("select current_setting('server_version_num')::int / 10000 as v");
     if (v.rows[0]) facts.pgMajor = Number(v.rows[0].v);
+    // Exact counts, for "no rows lost" checks; sandbox tables are small. A
+    // table the reader can't count just gets a "has rows" check.
+    facts.rowCounts = {};
+    for (const name of facts.tables.slice(0, 20)) {
+      const c = await client.query<{ n: string }>(`select count(*) as n from public."${name}"`).catch(() => undefined);
+      if (c?.rows[0]) facts.rowCounts[name] = Number(c.rows[0].n);
+    }
   } catch {
     // A stopped database still gets a draft; it just can't suggest tables.
   } finally {

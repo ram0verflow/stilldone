@@ -27,6 +27,8 @@ export interface SandboxFacts {
   pgMajor?: number;
   /** Whether the sandbox keeps backups that a restore check can test. */
   backups: boolean;
+  /** Rows per table right now, for "no rows lost" checks. */
+  rowCounts?: Record<string, number>;
 }
 
 export type Draft = Pick<Contract, 'outcome' | 'type' | 'checks' | 'intervalSec'> & {
@@ -68,13 +70,33 @@ export const probes = {
       why: `The work item asks for Postgres ${v}, so the running server must report major version ${v}.`,
     };
   },
-  tableRows(table: string): Probe {
+  /**
+   * The table keeps at least `min` rows: the count when the contract is
+   * approved, so losing rows breaks it, not only losing them all.
+   */
+  tableRows(table: string, min = 1): Probe {
     // `table` is only ever a name read from the sandbox's own catalogue.
+    const n = Math.max(1, Math.floor(min));
     return {
-      check: { id: `rows-${table}`, title: `Table ${table} has rows`, kind: 'sql', target: TARGETS.db,
-        query: `select count(*) from public."${table}"`, expect: { op: 'gte', value: 1 } },
-      why: `The work item names table ${table}, so it must exist and not be empty.`,
+      check: { id: `rows-${table}`, title: n > 1 ? `Table ${table} keeps at least ${n.toLocaleString('en-US')} rows` : `Table ${table} has rows`,
+        kind: 'sql', target: TARGETS.db, query: `select count(*) from public."${table}"`, expect: { op: 'gte', value: n } },
+      why: n > 1
+        ? `No rows may be lost: table ${table} had ${n.toLocaleString('en-US')} when this was approved. New rows are fine; fewer is a break.`
+        : `The work item names table ${table}, so it must exist and not be empty.`,
     };
+  },
+  /** A parent's children: all done in Jira, or all their tracked outcomes holding. */
+  children(issueKey: string, require: 'done' | 'holding', count?: number): Probe {
+    const n = count !== undefined ? `${count} ` : '';
+    return require === 'done'
+      ? {
+        check: { id: 'children-done', title: `All ${n}child items of ${issueKey} are done in Jira`, kind: 'children', issueKey, require },
+        why: `${issueKey} is only done when the work under it is. New child items count too.`,
+      }
+      : {
+        check: { id: 'children-hold', title: 'Every child outcome Still Done tracks still holds', kind: 'children', issueKey, require },
+        why: 'A child item that is done but whose outcome broke means the parent is not done either.',
+      };
   },
   route(path: string, maxMs?: number): Probe {
     const check: Check = { id: `http${path.replace(/[^a-z0-9]+/gi, '-').replace(/-$/, '') || '-root'}`,
@@ -115,7 +137,7 @@ export function mentions(text: string, facts: SandboxFacts): Mentions {
     const found: Probe[] = [];
     const v = postgresTarget(clause);
     if (v !== undefined) found.push(probes.pgMajor(v));
-    for (const t of facts.tables) if (tableWord(t).test(clause)) found.push(probes.tableRows(t));
+    for (const t of facts.tables) if (tableWord(t).test(clause)) found.push(probes.tableRows(t, facts.rowCounts?.[t]));
     for (const r of facts.routes) if (r !== '/' && clause.includes(r)) found.push(probes.route(r, maxMs));
     for (const [re, route] of ROUTE_WORDS) if (re.test(clause) && facts.routes.includes(route)) found.push(probes.route(route, maxMs));
     if (facts.backups && BACKUP.test(clause)) found.push(probes.backupRestores());

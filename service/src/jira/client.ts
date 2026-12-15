@@ -1,5 +1,6 @@
-// Minimal Jira REST client for the writes Still Done makes: comments and
-// transitions. Uses the app system token so changes show as the app.
+// Minimal Jira REST client for what Still Done does in Jira: comments and
+// transitions, and reading a work item's place in the hierarchy for
+// roll-ups. Uses the app system token so changes show as the app.
 import type { Outbox, OutboxItem } from './outbox.js';
 
 export interface JiraClientOptions {
@@ -8,6 +9,16 @@ export interface JiraClientOptions {
   apiBase?: string;
   fetchFn?: typeof fetch;
 }
+
+/** Jira answered with an error status. */
+export class JiraError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+/** An issue key as Jira writes it; the only thing ever put into JQL. */
+export const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+/** A roll-up reads at most this many children. */
+const MAX_CHILDREN = 500;
 
 interface Transition { id: string; name: string; to: { name: string; statusCategory?: { key: string } } }
 
@@ -33,7 +44,7 @@ export class JiraClient {
     };
     if (body !== undefined) init.body = JSON.stringify(body);
     const res = await this.f(`${this.base}${path}`, init);
-    if (!res.ok) throw new Error(`Jira ${method} ${path}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+    if (!res.ok) throw new JiraError(`Jira ${method} ${path.split('?')[0]}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`, res.status);
     return res.status === 204 ? undefined : res.json().catch(() => undefined);
   }
 
@@ -47,6 +58,32 @@ export class JiraClient {
       { fields?: { status?: { name?: string; statusCategory?: { key?: string } } } } | undefined;
     const s = r?.fields?.status;
     return { name: s?.name ?? 'unknown', category: s?.statusCategory?.key ?? 'unknown' };
+  }
+
+  /**
+   * Where the work item sits in the hierarchy: 0 for stories and tasks, 1 for
+   * epics, 2 and up for initiatives and other levels above, -1 for subtasks.
+   */
+  async level(issueKey: string): Promise<{ type: string; level: number }> {
+    const r = (await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=issuetype`)) as
+      { fields?: { issuetype?: { name?: string; hierarchyLevel?: number; subtask?: boolean } } } | undefined;
+    const t = r?.fields?.issuetype;
+    return { type: t?.name ?? 'work item', level: t?.hierarchyLevel ?? (t?.subtask ? -1 : 0) };
+  }
+
+  /** The work item's direct children (`parent = KEY`) and whether each is done. */
+  async children(issueKey: string): Promise<{ key: string; done: boolean }[]> {
+    if (!ISSUE_KEY.test(issueKey)) throw new Error(`not an issue key: ${issueKey.slice(0, 40)}`);
+    const out: { key: string; done: boolean }[] = [];
+    let nextPageToken: string | undefined;
+    do {
+      const r = (await this.call('POST', '/rest/api/3/search/jql', {
+        jql: `parent = ${issueKey} ORDER BY key`, fields: ['status'], maxResults: 100, ...(nextPageToken ? { nextPageToken } : {}),
+      })) as { issues?: { key: string; fields?: { status?: { statusCategory?: { key?: string } } } }[]; nextPageToken?: string } | undefined;
+      for (const i of r?.issues ?? []) out.push({ key: i.key, done: i.fields?.status?.statusCategory?.key === 'done' });
+      nextPageToken = r?.nextPageToken;
+    } while (nextPageToken && out.length < MAX_CHILDREN);
+    return out;
   }
 
   private async transitions(issueKey: string): Promise<Transition[]> {

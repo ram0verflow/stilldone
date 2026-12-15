@@ -54,7 +54,21 @@ export interface AttestationCheck extends CheckBase {
   validForDays: number;
 }
 
-export type Check = HttpCheck | SqlCheck | ExecCheck | AttestationCheck;
+/**
+ * A parent work item's children in Jira (found with `parent = issueKey`).
+ * - done: there is at least one child, and every child is in a done status;
+ * - holding: every child outcome Still Done tracks still holds (children it
+ *   doesn't track are left out).
+ * Results are counts only: a comment written with the app's access must not
+ * name child items its reader may not be allowed to see.
+ */
+export interface ChildrenCheck extends CheckBase {
+  kind: 'children';
+  issueKey: string;
+  require: 'done' | 'holding';
+}
+
+export type Check = HttpCheck | SqlCheck | ExecCheck | AttestationCheck | ChildrenCheck;
 
 export interface Contract {
   id: string;
@@ -67,6 +81,11 @@ export interface Contract {
   /** How often the reconciler re-checks, in seconds. */
   intervalSec: number;
   approvedBy?: string;
+  /**
+   * Roll-ups only: move the parent to Done when every child holds. Off by
+   * default, so a parent only gets a comment; a break still reopens it.
+   */
+  autoClose?: boolean;
   version: number;
   createdAt: string;
 }

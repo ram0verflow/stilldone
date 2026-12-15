@@ -12,7 +12,10 @@
 // - steps (move the work item, then comment) are recorded as they succeed, so a
 //   retry resumes where it stopped;
 // - failures back off (30 s, 1 min, 2 min, ... 1 h); after 2 days an item is
-//   given up and logged, never silently dropped earlier.
+//   given up and logged, never silently dropped earlier;
+// - addCoalesced() (used for parent work items) sends the first change at
+//   once and holds later ones until a window has passed since it, so a flapping
+//   child reopens its parent once instead of flooding everyone watching it.
 import { dbOf, tx, type Db } from '../db.js';
 
 export type OutboxKind = 'reopen' | 'close' | 'comment';
@@ -53,6 +56,12 @@ export class Outbox {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(site_id, state, issue_key, id);
+      CREATE TABLE IF NOT EXISTS outbox_bursts (
+        site_id TEXT NOT NULL,
+        issue_key TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        PRIMARY KEY (site_id, issue_key)
+      );
     `);
   }
 
@@ -60,7 +69,7 @@ export class Outbox {
    * Queues a change. Older pending items for the same work item that haven't
    * started are superseded: only the latest desired state matters.
    */
-  add(siteId: string, issueKey: string, kind: OutboxKind, text: string): void {
+  add(siteId: string, issueKey: string, kind: OutboxKind, text: string, notBefore = 0): void {
     tx(this.db, () => {
       if (kind !== 'comment') {
         this.db.prepare(`
@@ -69,8 +78,34 @@ export class Outbox {
             AND moved IS NULL AND claimed_until < ?
         `).run(siteId, issueKey, this.now());
       }
-      this.db.prepare('INSERT INTO outbox (site_id, issue_key, kind, text, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(siteId, issueKey, kind, text, this.now());
+      this.db.prepare('INSERT INTO outbox (site_id, issue_key, kind, text, next_attempt_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(siteId, issueKey, kind, text, notBefore, this.now());
+    });
+  }
+
+  /**
+   * Like add(), but at most one change per `windowMs` reaches the work item:
+   * the first goes out at once, later ones wait until the window since it has
+   * passed, and replace each other meanwhile, so only the latest is sent.
+   */
+  addCoalesced(siteId: string, issueKey: string, kind: OutboxKind, text: string, windowMs: number): void {
+    tx(this.db, () => {
+      const now = this.now();
+      const b = this.db.prepare('SELECT started_at FROM outbox_bursts WHERE site_id = ? AND issue_key = ?').get(siteId, issueKey) as { started_at: number } | undefined;
+      if (b && now - b.started_at < windowMs) {
+        // A held comment-only change is replaced by the next one too.
+        this.db.prepare(`
+          UPDATE outbox SET state = 'superseded'
+          WHERE site_id = ? AND issue_key = ? AND state = 'pending' AND moved IS NULL AND claimed_until < ? AND next_attempt_at >= ?
+        `).run(siteId, issueKey, now, b.started_at + windowMs);
+        this.add(siteId, issueKey, kind, text, b.started_at + windowMs);
+        return;
+      }
+      this.db.prepare(`
+        INSERT INTO outbox_bursts (site_id, issue_key, started_at) VALUES (?, ?, ?)
+        ON CONFLICT(site_id, issue_key) DO UPDATE SET started_at = excluded.started_at
+      `).run(siteId, issueKey, now);
+      this.add(siteId, issueKey, kind, text);
     });
   }
 
@@ -120,6 +155,7 @@ export class Outbox {
 
   purgeSite(siteId: string): void {
     this.db.prepare('DELETE FROM outbox WHERE site_id = ?').run(siteId);
+    this.db.prepare('DELETE FROM outbox_bursts WHERE site_id = ?').run(siteId);
   }
 }
 
