@@ -52,6 +52,8 @@ test('a sandbox starts healthy, is locked down, and the drafter can read it', { 
   if (!ipOk) return t.skip(NO_IP);
   await withSandbox('lock', {}, async (m, site) => {
     for (const c of [health, rows, restore]) assert.equal(await ok(m, site, c), true, c.title);
+    // The demo outcome "health endpoint answers within 500 ms" must be true out of the box.
+    assert.equal(await eventually(m, site, { ...health, maxLatencyMs: 500 }), true, 'health answers within 500 ms');
     const px = prefixFor(site);
     for (const name of [`${px}-db`, `${px}-app`]) {
       const hc = sh(['inspect', '-f', '{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.ReadonlyRootfs}} {{.Config.User}} {{.HostConfig.RestartPolicy.Name}}', name]).out;

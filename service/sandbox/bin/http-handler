@@ -1,24 +1,31 @@
 #!/bin/sh
 # A tiny shop API for the sandbox "app" container, served by busybox nc.
 # GET /health answers 200 only if the database answers.
+# Under gVisor every fork and exec costs milliseconds, so the request is read
+# with shell built-ins only: the one psql per request is the only exec.
+cr=$(printf '\r')
 read -r method path proto
-while read -r line; do
-  line=$(printf '%s' "$line" | tr -d '\r')
-  [ -z "$line" ] && break
+path=${path%"$cr"}
+while IFS= read -r line; do
+  [ -n "${line%"$cr"}" ] || break
 done
-path=$(printf '%s' "$path" | tr -d '\r')
 respond() {
   printf 'HTTP/1.0 %s\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$1" "${#2}" "$2"
 }
+# PGCONNECT_TIMEOUT (set on the container) bounds the connection, and the
+# statement timeout the query, so a frozen database answers 503, not never.
+count() {
+  PGOPTIONS='-c statement_timeout=3000' psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null
+}
 case "$path" in
   /health)
-    if out=$(timeout -s KILL 4 psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null); then
+    if out=$(count); then
       respond "200 OK" "status: ok orders=$out"
     else
       respond "503 Service Unavailable" "status: down"
     fi ;;
   /orders/count)
-    if out=$(timeout -s KILL 4 psql -h db -U app -d shop -tAc 'select count(*) from orders' 2>/dev/null); then
+    if out=$(count); then
       respond "200 OK" "$out"
     else
       respond "503 Service Unavailable" "database unavailable"
