@@ -4,11 +4,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { cpSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFacts } from '../../src/agent/facts.js';
 import { runCheck } from '../../src/contract/runners.js';
 import type { Check } from '../../src/contract/types.js';
-import { bridgeFor, ConsoleDisabled, prefixFor, SandboxManager } from '../../src/sandbox/manager.js';
+import { BIN_DIR, bridgeFor, ConsoleDisabled, prefixFor, SandboxManager } from '../../src/sandbox/manager.js';
 
 const dockerOk = (() => { try { execFileSync('docker', ['info'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 const sh = (args: string[]) => { try { return { ok: true, out: execFileSync('docker', args, { stdio: 'pipe', timeout: 30_000 }).toString().trim() }; } catch (e) { return { ok: false, out: String((e as { stderr?: Buffer }).stderr ?? e) }; } };
@@ -174,7 +177,36 @@ test('a missing sandbox is inconclusive, and the upgrade to 16 keeps the data', 
     await mm.act(site, 'stop-db');
     await mm.act(site, 'start-db');
     assert.equal(await ok(mm, site, version), true, 'still 16 after a restart');
+    // The app pins "db" to the database's address (gVisor has no embedded DNS).
+    const dbIp = sh(['inspect', '-f', `{{with index .NetworkSettings.Networks "${prefixFor(site)}-net"}}{{.IPAddress}}{{end}}`, `${prefixFor(site)}-db`]).out;
+    assert.match(sh(['inspect', '-f', '{{join .HostConfig.ExtraHosts " "}}', `${prefixFor(site)}-app`]).out, new RegExp(`db:${dbIp.replace(/\./g, '\\.')}`));
+    // A database container that disappears comes back on 16, not on the old 14 volume.
+    sh(['rm', '-f', `${prefixFor(site)}-db`]);
+    await mm.ensure(site);
+    for (const c of [version, health, rows]) assert.equal(await eventually(mm, site, c), true, `re-created: ${c.title}`);
   });
+});
+
+test('a deploy that replaces the scripts directory does not leave sandboxes without scripts', { timeout: 300_000 }, async (t) => {
+  if (!dockerOk) return t.skip('docker not available');
+  if (!ipOk) return t.skip(NO_IP);
+  const dir = mkdtempSync(join(tmpdir(), 'sd-bin-'));
+  const bin = join(dir, 'bin');
+  cpSync(BIN_DIR, bin, { recursive: true });
+  try {
+    await withSandbox('heal', { binDir: bin }, async (m, site) => {
+      assert.equal(await ok(m, site, health), true);
+      // What deploy.sh used to do to the mounted directory: replace it.
+      renameSync(bin, join(dir, 'old'));
+      cpSync(BIN_DIR, bin, { recursive: true });
+      rmSync(join(dir, 'old'), { recursive: true });
+      assert.equal(await ok(m, site, health), false, 'the running app lost its scripts');
+      await m.ensure(site);
+      for (const c of [health, rows, restore]) assert.equal(await eventually(m, site, c), true, `healed: ${c.title}`);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('expired sandboxes are reaped, and the cap refuses new ones', { timeout: 240_000 }, async (t) => {

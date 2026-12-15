@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { TargetUnavailable, type TargetResolver } from '../contract/runners.js';
 import { KeyedLock } from '../util/lock.js';
 
-const BIN_DIR = fileURLToPath(new URL('../../sandbox/bin', import.meta.url));
+/** The scripts in the repo. Containers mount `binDir`, which defaults to this. */
+export const BIN_DIR = fileURLToPath(new URL('../../sandbox/bin', import.meta.url));
 /** The postgres user in the alpine images. */
 const PG_UID = '70';
 const PGDATA = '/var/lib/postgresql/data/pgdata';
@@ -37,6 +38,12 @@ export interface SandboxOptions {
   maxSandboxes?: number;
   /** At most this many sandboxes are created at the same time. */
   maxCreating?: number;
+  /**
+   * Where containers find the sandbox scripts (mounted at /sandbox/bin). It
+   * must outlive deploys: deploy.sh replaces the code directory, and a bind
+   * mount of a replaced directory shows up empty in running containers.
+   */
+  binDir?: string;
   /** Allows the free-form console without gVisor. Only for local tests. */
   allowUnsafeConsole?: boolean;
   /** Remembers when each site last used its sandbox, across restarts. */
@@ -146,6 +153,7 @@ export class SandboxManager {
       maxSandboxes: Number(process.env.MAX_SANDBOXES ?? 20),
       maxCreating: 2,
       allowUnsafeConsole: false,
+      binDir: BIN_DIR,
       lastUsed: memoryLastUsed(),
       docker: defaultDocker,
       now: () => Date.now(),
@@ -176,13 +184,15 @@ export class SandboxManager {
   ensure(siteId: string): Promise<void> {
     return this.lock.run(siteId, async () => {
       const known = this.has(siteId);
-      const snap = await this.snapshot(siteId);
+      let snap = await this.snapshot(siteId);
       if (snap.db.state !== 'missing' && snap.app.state !== 'missing') {
-        this.o.lastUsed.set(siteId, this.o.now());
-        return;
+        snap = await this.heal(siteId, snap);
       }
-      if (!known) await this.makeRoom();
-      await this.creating.run(() => this.create(siteId, snap));
+      if (snap.db.state === 'missing' || snap.app.state === 'missing') {
+        if (!known) await this.makeRoom();
+        await this.creating.run(() => this.create(siteId, snap));
+      }
+      await this.linkApp(siteId);
       this.o.lastUsed.set(siteId, this.o.now());
     });
   }
@@ -203,19 +213,78 @@ export class SandboxManager {
       if (!/already exists/.test(e.message)) throw e;
     });
     if (snap.db.state === 'missing') {
-      await this.run(`${px}-db`, ['--network-alias', 'db', ...this.dbFlags(siteId, imageMajor(this.o.image)), this.o.image]);
+      // After an upgrade the data lives on the newer volume: come back on that version.
+      const image = (await this.upgraded(px)) ? this.o.upgradeImage : this.o.image;
+      await this.run(`${px}-db`, ['--network-alias', 'db', ...this.dbFlags(siteId, imageMajor(image)), image]);
       await this.waitForDb(px);
       if (!(await this.seeded(px))) {
         await d(['exec', `${px}-db`, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-q', '-f', '/sandbox/bin/seed.sql']);
         await d(['exec', `${px}-db`, '/sandbox/bin/backup']);
       }
     }
-    if (snap.app.state === 'missing') {
+    if (snap.app.state === 'missing') await this.createApp(siteId);
+  }
+
+  /**
+   * The app reaches the database as "db". Under gVisor, Docker's embedded DNS
+   * doesn't answer inside the container, so the name is pinned to the
+   * database's current address in the app's /etc/hosts (--add-host).
+   */
+  private async createApp(siteId: string, dbIp?: string): Promise<void> {
+    const px = prefixFor(siteId);
+    const ip = dbIp ?? (await this.snapshot(siteId)).db.ip;
+    {
       await this.run(`${px}-app`, ['--network-alias', 'app', ...this.lockedDown(siteId), '--tmpfs', '/tmp:rw,size=16m',
+        ...(ip ? ['--add-host', `db:${ip}`] : []),
         // The app serves one request at a time, so a request stuck on a frozen
         // database must give up quickly instead of holding up the next one.
         '-e', 'PGPASSWORD=app', '-e', 'PGCONNECT_TIMEOUT=3', '--entrypoint', 'nc', this.o.image, '-lk', '-p', '8080', '-e', '/sandbox/bin/http-handler']);
     }
+  }
+
+  /**
+   * Re-creates the app when its pinned "db" address is not the database's
+   * address any more (a new database container, or a new address after a
+   * restart). The app keeps no state. A judge's stopped app stays stopped.
+   */
+  private async linkApp(siteId: string): Promise<void> {
+    const px = prefixFor(siteId);
+    const snap = await this.snapshot(siteId);
+    if (snap.db.state !== 'running' || !snap.db.ip || snap.app.state === 'missing') return;
+    const hosts = await this.o.docker(['inspect', '-f', '{{join .HostConfig.ExtraHosts " "}}', `${px}-app`], { timeoutMs: 10_000 }).catch(() => '');
+    if (hosts.split(/\s+/).includes(`db:${snap.db.ip}`)) return;
+    const wasRunning = snap.app.state === 'running';
+    await this.o.docker(['rm', '-f', `${px}-app`]);
+    await this.createApp(siteId, snap.db.ip);
+    if (!wasRunning) await this.o.docker(['stop', '-t', '1', `${px}-app`]);
+  }
+
+  /**
+   * Replaces a running container whose /sandbox/bin is empty, e.g. one made
+   * before the scripts moved to a directory that outlives deploys. Its data
+   * is on the named volume. Returns the snapshot to continue from.
+   */
+  private async heal(siteId: string, snap: SandboxSnapshot): Promise<SandboxSnapshot> {
+    const px = prefixFor(siteId);
+    const probe = { db: '/sandbox/bin/backup', app: '/sandbox/bin/http-handler' } as const;
+    let changed = false;
+    for (const name of ['db', 'app'] as const) {
+      if (snap[name].state !== 'running') continue;
+      const ok = await this.o.docker(['exec', `${px}-${name}`, 'test', '-f', probe[name]], { timeoutMs: 10_000 }).then(() => true, () => false);
+      if (ok) continue;
+      if (name === 'db') {
+        await this.o.docker(['stop', '-t', '10', `${px}-db`]).catch(() => {});
+      }
+      await this.o.docker(['rm', '-f', `${px}-${name}`]);
+      changed = true;
+    }
+    return changed ? this.snapshot(siteId) : snap;
+  }
+
+  /** Whether the database moved to the upgrade version (its volume exists). */
+  private async upgraded(px: string): Promise<boolean> {
+    const vols = await this.o.docker(['volume', 'ls', '-q', '--filter', `name=^${px}-pg`]).catch(() => '');
+    return vols.split('\n').map((x) => x.trim()).includes(`${px}-pg${imageMajor(this.o.upgradeImage)}`);
   }
 
   /**
@@ -252,7 +321,7 @@ export class SandboxManager {
       '--network', `${px}-net`, '--label', `${LABEL}=${px}`,
       '--memory', this.o.memory, '--memory-swap', this.o.memory, '--cpus', this.o.cpus, '--pids-limit', '256',
       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--user', `${PG_UID}:${PG_UID}`,
-      '--restart', 'unless-stopped', '-v', `${BIN_DIR}:/sandbox/bin:ro`,
+      '--restart', 'unless-stopped', '-v', `${this.o.binDir}:/sandbox/bin:ro`,
     ];
     if (this.o.runtime) f.push('--runtime', this.o.runtime);
     return f;
@@ -362,6 +431,8 @@ export class SandboxManager {
         case 'writable-db': await sql('ALTER SYSTEM RESET default_transaction_read_only'); await sql('SELECT pg_reload_conf()'); break;
         case 'upgrade-db': await this.upgradeDb(siteId); break;
       }
+      // A database that came back (or a new one) may have a new address.
+      if (action === 'start-db' || action === 'upgrade-db' || action === 'start-app') await this.linkApp(siteId);
       return ACTIONS[action];
     });
   }
@@ -421,6 +492,8 @@ export class SandboxManager {
       await d(['exec', `${px}-db`, '/sandbox/bin/backup']);
     } catch (e) {
       await d(['rm', '-f', `${px}-db`]).catch(() => {});
+      // The half-loaded new volume must go, or a re-created database would come back on it.
+      await d(['volume', 'rm', '-f', `${px}-pg${to}`]).catch(() => {});
       await d(['rename', `${px}-db-old`, `${px}-db`]);
       await d(['network', 'connect', '--alias', 'db', `${px}-net`, `${px}-db`]);
       await d(['start', `${px}-db`]);

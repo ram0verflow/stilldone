@@ -6,7 +6,7 @@
 //   MAX_SANDBOXES   how many judge sandboxes may exist at once, default 20
 // The service needs a Docker daemon on the same host: sandboxes are reached by
 // their container IPs on per-site internal networks.
-import { mkdirSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { StillDoneAgent } from './agent/agent.js';
 import { CatalogueDrafter, type SandboxFacts } from './agent/drafter.js';
@@ -17,7 +17,7 @@ import { Reconciler } from './contract/reconciler.js';
 import { ContractStore } from './contract/store.js';
 import { openDb } from './db.js';
 import { Outbox } from './jira/outbox.js';
-import { ACTIONS, CapacityError, SandboxManager, type ActionName } from './sandbox/manager.js';
+import { ACTIONS, BIN_DIR, CapacityError, SandboxManager, type ActionName } from './sandbox/manager.js';
 import { createServer } from './server.js';
 import { InstallationStore, sandboxUsage } from './tenants.js';
 
@@ -31,7 +31,16 @@ const contracts = new ContractStore(db);
 const tasks = new TaskStore(db);
 const installs = new InstallationStore(db);
 const outbox = new Outbox(db);
-const sandboxes = new SandboxManager({ lastUsed: sandboxUsage(db) });
+// The sandbox scripts are copied, file by file, into a directory that
+// outlives deploys: containers bind-mount it, and deploy.sh replaces the code
+// directory, which would leave running containers with an empty /sandbox/bin.
+const binDir = join(dir, 'sandbox-bin');
+mkdirSync(binDir, { recursive: true });
+for (const f of readdirSync(BIN_DIR)) {
+  copyFileSync(join(BIN_DIR, f), join(binDir, f));
+  chmodSync(join(binDir, f), statSync(join(BIN_DIR, f)).mode & 0o777);
+}
+const sandboxes = new SandboxManager({ lastUsed: sandboxUsage(db), binDir });
 
 let agent: StillDoneAgent | undefined;
 const reconciler = new Reconciler({
