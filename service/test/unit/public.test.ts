@@ -85,3 +85,32 @@ test('a reply naming a private address says why it is not checked', () => {
   const added = applyEdit(p, 'also check https://shop.example.com/health', SHOP_FACTS);
   assert.match(added.note, /added "shop\.example\.com\/health answers 200"/);
 });
+
+test('each clause keeps its own time budget, and an address can ask for a status or text', () => {
+  const m = mentions('The shop API health endpoint answers within 300 ms. The storefront https://shop.example.com/ answers within 1500 ms and shows "Winter sale".', SHOP_FACTS);
+  const byId = Object.fromEntries(m.wanted.map((p) => [p.check.id, p.check]));
+  const health = byId['http-health'];
+  const shop = byId['url-shop-example-com'];
+  assert.equal(health?.kind === 'http' && health.maxLatencyMs, 300);
+  assert.equal(shop?.kind === 'url' && shop.maxLatencyMs, 1500);
+  assert.equal(shop?.kind === 'url' && shop.bodyIncludes, 'Winter sale');
+  const gone = mentions('https://shop.example.com/old answers 404', SHOP_FACTS).wanted[0]!.check;
+  assert.equal(gone.kind === 'url' && gone.expectStatus, 404);
+  // No budget in a clause means none, not the previous clause's.
+  const plain = mentions('Keep /health within 300 ms. Also check https://shop.example.com/', SHOP_FACTS).wanted.find((p) => p.check.kind === 'url')!.check;
+  assert.equal(plain.kind === 'url' && plain.maxLatencyMs, undefined);
+});
+
+test('a new time budget for a check already in the draft changes it in place', () => {
+  const first = applyEdit({ issueKey: 'K-1', outcome: 'x', intervalSec: 60, probes: [] }, 'the health endpoint answers within 300 ms', SHOP_FACTS);
+  assert.equal(first.pending.probes.length, 1);
+  const r = applyEdit(first.pending, '/health within 500 ms', SHOP_FACTS);
+  assert.equal(r.pending.probes.length, 1);
+  const c = r.pending.probes[0]!.check;
+  assert.equal(c.kind === 'http' && c.maxLatencyMs, 500);
+  assert.match(r.note, /changed to "App answers \/health with 200 within 500 ms"/);
+  // A bare mention doesn't drop the budget.
+  const same = applyEdit(r.pending, 'also check /health', SHOP_FACTS);
+  const c2 = same.pending.probes[0]!.check;
+  assert.equal(c2.kind === 'http' && c2.maxLatencyMs, 500);
+});

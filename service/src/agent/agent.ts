@@ -326,14 +326,27 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   let next = p.probes.filter((x) => !m.unwanted.includes(x.check.id));
   const removedTitles = p.probes.filter((x) => m.unwanted.includes(x.check.id)).map((x) => `"${x.check.title}"`);
   const removed = p.probes.length - next.length;
+  // A new time budget or expected text for a check that's already there replaces it in place
+  // ("/health within 500 ms" when it said 300). A bare mention doesn't, so it can't drop a budget.
+  const sameKind = (x: Probe['check'], w: Probe['check']) => x.id === w.id && (w.kind === 'http' || w.kind === 'url');
+  const changed = m.wanted.filter((w) => {
+    const old = next.find((x) => sameKind(x.check, w.check));
+    if (!old || (w.check.kind !== 'http' && w.check.kind !== 'url')) return false;
+    const o = old.check as { maxLatencyMs?: number; bodyIncludes?: string; expectStatus?: number };
+    const n = w.check as typeof o;
+    return (n.maxLatencyMs !== undefined && n.maxLatencyMs !== o.maxLatencyMs)
+      || (n.bodyIncludes !== undefined && n.bodyIncludes !== o.bodyIncludes);
+  });
+  next = next.map((x) => changed.find((c) => c.check.id === x.check.id) ?? x);
   const added = m.wanted.filter((w) => !next.some((x) => x.check.id === w.check.id));
   next = [...next.filter((x) => x.check.kind !== 'attestation' || !added.length), ...added];
   const refusedNote = m.refused?.length ? `I won't check ${m.refused.join('; ')}.` : '';
-  if (!removed && !added.length) {
+  if (!removed && !added.length && !changed.length) {
     return { pending: p, note: refusedNote || `I didn't understand that as a change. ${HELP}` };
   }
   const parts = [];
   if (added.length) parts.push(`added ${added.map((a) => `"${a.check.title}"`).join(', ')}`);
+  if (changed.length) parts.push(`changed to ${changed.map((c) => `"${c.check.title}"`).join(', ')}`);
   if (removed) parts.push(`removed ${removedTitles.join(', ')}`);
   return { pending: { ...p, probes: next }, note: [`Changed: ${parts.join('; ')}.`, refusedNote].filter(Boolean).join(' ') };
 }

@@ -96,6 +96,14 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
  * and picks its own path, so panel calls may only reach the panel routes.
  * The module key is set by Atlassian in the signed token.
  */
+/** The Forge module allowed to call each backend route. */
+const ROUTE_OWNERS: Record<string, string> = {
+  '/a2a/json-rpc': 'still-done-agent',
+  '/atlassian/installed': 'installed-trigger',
+  '/atlassian/uninstall': 'uninstall-trigger',
+  '/atlassian/tick': 'outbox-tick',
+};
+
 function caller(c: FitClaims): { type: string; key: string; fromUi: boolean } {
   const type = c.app.module?.type ?? '';
   const key = c.app.module?.key ?? '';
@@ -144,6 +152,9 @@ export function createServer(d: ServerDeps): http.Server {
     if (panelRoute !== who.fromUi || (panelRoute && who.key !== PANEL_MODULE_KEY)) {
       throw new Forbidden(`${who.type || 'unknown'}:${who.key || 'unknown'} may not call ${path}`);
     }
+    // Backend routes take calls only from the module that owns them (the keys Jira sends live).
+    const owner = ROUTE_OWNERS[path];
+    if (owner && who.key !== owner) throw new Forbidden(`${who.type || 'unknown'}:${who.key || 'unknown'} may not call ${path}`);
     // Rovo actions run with the user's words as input, so each may reach only its own route.
     const rovoRoute = path.startsWith('/rovo/');
     if (rovoRoute !== (who.type === 'core:action') || (rovoRoute && ROVO_ACTIONS[who.key] !== path)) {
@@ -196,6 +207,7 @@ export function createServer(d: ServerDeps): http.Server {
       if (path === '/atlassian/uninstall') {
         const { cloudId } = await authed(req, path);
         d.installs.markRemoved(cloudId, clock().toISOString());
+        d.tokens?.drop(cloudId);
         d.contracts.purgeSite(cloudId);
         d.outbox.purgeSite(cloudId);
         d.tasks.purgeSite(cloudId);
@@ -215,7 +227,8 @@ export function createServer(d: ServerDeps): http.Server {
       if (path === '/panel/issue' || path === '/panel/check') {
         const { claims, cloudId } = await authed(req, path);
         const body = await readJson<{ issueKey?: string }>(req);
-        const issueKey = claims.context?.extension?.issue?.key ?? body.issueKey;
+        // The work item comes from the signed token only; the body may at most repeat it.
+        const issueKey = claims.context?.extension?.issue?.key;
         if (typeof issueKey !== 'string' || !/^[A-Z][A-Z0-9_]*-\d+$/.test(issueKey)) return send(res, 400, { error: 'bad issueKey' });
         if (body.issueKey && body.issueKey !== issueKey) return send(res, 403, { error: 'work item mismatch' });
         if (path === '/panel/check' && d.checkContract) {

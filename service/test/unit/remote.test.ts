@@ -35,7 +35,7 @@ type FitOpts = Partial<FitClaims> & { site?: string; alg?: string; key?: KeyObje
 /** A signed token. Defaults to a backend call (the agent connector's endpoint) with no user, as Jira's agent calls may have. */
 function fit(over: FitOpts = {}): string {
   const now = Math.floor(Date.now() / 1000);
-  const { site = SITE, alg = 'RS256', key = privateKey, kid = 'k1', module = 'a2a-json-rpc-endpoint', moduleType, issue, ...claims } = over;
+  const { site = SITE, alg = 'RS256', key = privateKey, kid = 'k1', module = 'still-done-agent', moduleType, issue, ...claims } = over;
   const panel = module === PANEL_MODULE_KEY;
   const body: FitClaims = {
     iss: 'forge/invocation-token', aud: APP, exp: now + 300, nbf: now - 5,
@@ -434,4 +434,15 @@ test('the privacy, terms and support pages are public; nothing else is', async (
   }
   assert.match(await (await fetch(`${base}/privacy`)).text(), /deleted within minutes/);
   assert.equal((await fetch(`${base}/privacy/../panel/issue`)).status, 404);
+});
+
+test('backend routes take calls only from the module that owns them; the panel needs the work item in its token', async () => {
+  const call = (path: string, module: string) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: fit({ module }) }, body: '{}' });
+  assert.equal((await call('/atlassian/uninstall', 'outbox-tick')).status, 403, 'the tick cannot uninstall');
+  assert.equal((await call('/atlassian/installed', 'still-done-agent')).status, 403);
+  assert.equal((await call('/atlassian/tick', 'installed-trigger')).status, 403);
+  assert.equal((await call('/a2a/json-rpc', 'outbox-tick')).status, 403);
+  // A panel token without a work item can't name one in the body.
+  const noIssue = fit({ module: PANEL_MODULE_KEY });
+  assert.equal((await fetch(`${base}/panel/issue`, { method: 'POST', headers: { authorization: noIssue }, body: JSON.stringify({ issueKey: 'OPS-7' }) })).status, 400);
 });

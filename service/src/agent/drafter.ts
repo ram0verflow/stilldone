@@ -118,13 +118,17 @@ export const probes = {
     if (maxMs) check.maxLatencyMs = maxMs;
     return { check, why: maxMs ? `The app must answer ${path} within ${maxMs} ms.` : `The app must answer ${path}.` };
   },
-  url(url: string, maxMs?: number): Probe {
+  url(url: string, maxMs?: number, opts: { status?: number; contains?: string } = {}): Probe {
     const u = new URL(url);
+    const status = opts.status ?? 200;
     const slug = `${u.hostname}${u.pathname}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-    const check: Check = { id: `url-${slug}`, title: `${u.hostname}${u.pathname === '/' ? '' : u.pathname} answers 200${maxMs ? ` within ${maxMs} ms` : ''}`,
-      kind: 'url', url, expectStatus: 200 };
+    const want = `${status}${maxMs ? ` within ${maxMs} ms` : ''}${opts.contains ? ` and shows "${opts.contains}"` : ''}`;
+    const check: Check = { id: `url-${slug}`, title: `${u.hostname}${u.pathname === '/' ? '' : u.pathname} answers ${want}`,
+      kind: 'url', url, expectStatus: status };
     if (maxMs) check.maxLatencyMs = maxMs;
-    return { check, why: `The work item names ${url}, so it must answer 200${maxMs ? ` within ${maxMs} ms` : ''}. It is checked from the internet, as a customer would reach it.` };
+    if (opts.contains) check.bodyIncludes = opts.contains;
+    // The address isn't followed by punctuation: Jira's linkifier would take it into the link.
+    return { check, why: `The work item names the address ${url} and it must answer ${want}. It is checked from the internet, as a customer would reach it.` };
   },
   backupRestores(): Probe {
     return {
@@ -181,10 +185,11 @@ export function mentions(input: string, facts: SandboxFacts, item: WorkItemFacts
     if (!urls.includes(ok.url)) urls.push(ok.url);
     return ` webaddress${urls.indexOf(ok.url)} `;
   });
-  const ms = /(\d{2,5})\s*ms\b/i.exec(text);
-  const maxMs = ms ? Number(ms[1]) : undefined;
   for (const clause of text.split(/[.;\n]|,\s*(?:but|and)\b|\bbut\b/i)) {
     const negated = NEGATION.test(clause);
+    // Each clause's own time budget: "/health within 300 ms. The storefront within 1500 ms" are two budgets.
+    const ms = /(\d{2,5})\s*ms\b/i.exec(clause);
+    const maxMs = ms ? Number(ms[1]) : undefined;
     const found: Probe[] = [];
     const v = postgresTarget(clause);
     if (v !== undefined) found.push(probes.pgMajor(v));
@@ -200,7 +205,12 @@ export function mentions(input: string, facts: SandboxFacts, item: WorkItemFacts
     }
     if (facts.backups && BACKUP.test(clause)) found.push(probes.backupRestores());
     for (const [i, u] of urls.entries()) {
-      if (new RegExp(`\\bwebaddress${i}\\b`).test(clause)) found.push(probes.url(u, maxMs ?? (FAST.test(clause) ? FAST_DEFAULT_MS : undefined)));
+      if (!new RegExp(`\\bwebaddress${i}\\b`).test(clause)) continue;
+      const contains = /\b(?:contains?|shows?|includes?|says)\s+["“]([^"”\n]{1,80})["”]/i.exec(clause)?.[1];
+      const st = /\b(?:answers?|returns?|responds?(?: with)?)\s+(?:with\s+)?([1-5]\d\d)\b/i.exec(clause);
+      found.push(probes.url(u, maxMs ?? (FAST.test(clause) ? FAST_DEFAULT_MS : undefined), {
+        ...(st ? { status: Number(st[1]) } : {}), ...(contains ? { contains } : {}),
+      }));
     }
     for (const p of found) {
       if (negated) unwanted.push(p.check.id);
