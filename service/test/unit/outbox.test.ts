@@ -2,7 +2,7 @@
 // partial send, backoff, and choosing the right transitions.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { drainOutbox, JiraClient } from '../../src/jira/client.js';
+import { adf, drainOutbox, JiraClient } from '../../src/jira/client.js';
 import { Outbox } from '../../src/jira/outbox.js';
 
 interface FakeIssue { status: string; category: string }
@@ -119,4 +119,10 @@ test('no suitable transition is said plainly in the comment', async () => {
   const issues = { 'OPS-8': { status: 'Open', category: 'new' } };
   const { jira } = fakeJira(issues, { transitions: [{ id: '21', name: "Won't Do", to: "Won't Do", category: 'done' }] });
   assert.match(await jira.close('OPS-8'), /couldn't move OPS-8 to done/);
+});
+
+test('comments become paragraphs and a bullet list, without empty paragraphs', () => {
+  const doc = adf('Still Done: it broke.\nOutcome: X\n\n- FAIL a\n- PASS b\n\nMoved K-1.') as { content: { type: string; content?: { type: string }[] }[] };
+  assert.deepEqual(doc.content.map((n) => n.type), ['paragraph', 'paragraph', 'bulletList', 'paragraph']);
+  assert.equal(doc.content[2]?.content?.length, 2);
 });

@@ -90,14 +90,24 @@ export class JiraClient {
   }
 }
 
-/** Plain text to Atlassian Document Format, one paragraph per line. */
+/**
+ * Plain text to Atlassian Document Format: one paragraph per line, and runs
+ * of "- " lines as a bullet list. Blank lines are dropped, since Jira already
+ * spaces paragraphs (empty paragraphs showed as large gaps).
+ */
 export function adf(text: string): unknown {
-  return {
-    type: 'doc', version: 1,
-    content: text.split('\n').map((line) => (line.trim()
-      ? { type: 'paragraph', content: [{ type: 'text', text: line }] }
-      : { type: 'paragraph', content: [] })),
-  };
+  const content: unknown[] = [];
+  let list: unknown[] | undefined;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('- ')) {
+      if (!list) { list = []; content.push({ type: 'bulletList', content: list }); }
+      list.push({ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: line.slice(2) }] }] });
+      continue;
+    }
+    list = undefined;
+    if (line.trim()) content.push({ type: 'paragraph', content: [{ type: 'text', text: line }] });
+  }
+  return { type: 'doc', version: 1, content };
 }
 
 /** Sends one claimed item: move the work item (once), then comment with what happened. */
