@@ -44,6 +44,12 @@ export class Reconciler {
   private timer: NodeJS.Timeout | undefined;
   private stopped = true;
   private lock = new KeyedLock();
+  /**
+   * One site's checks run one at a time: they share one small sandbox, and
+   * checks running side by side slowed each other down enough to fail a
+   * latency check ("answers within 500 ms") that holds on its own.
+   */
+  private siteLock = new KeyedLock();
 
   constructor(options: ReconcilerOptions) {
     this.o = { confirmDelayMs: 5_000, retryMs: 30_000, maxConcurrent: 8, clock: () => new Date(), ...options };
@@ -59,7 +65,7 @@ export class Reconciler {
     // Read the latest contract inside the lock: it may have been superseded.
     const contract = store.get(contractId);
     if (!contract || !store.isActive(contractId)) return undefined;
-    const verdict = await this.evaluate(contract);
+    const verdict = await this.siteLock.run(contract.siteId, () => this.evaluate(contract));
     const now = Date.parse(verdict.at);
 
     return tx(store.db, () => {

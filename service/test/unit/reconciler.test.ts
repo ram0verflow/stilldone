@@ -167,3 +167,23 @@ test('a superseded contract is not checked', async () => {
   assert.equal(await r.check('a'), undefined);
   assert.deepEqual(store.forIssue('site-a', a.issueKey).map((c) => c.id), ['b']);
 });
+
+test("one site's checks run one at a time", async () => {
+  app.status.clear();
+  const inFlight = new Map<string, number>();
+  const most = new Map<string, number>();
+  let site = '';
+  const { store, r } = setup(async () => {
+    // evaluate() asks for targets first thing, so this is "a check is running".
+    const s = site;
+    inFlight.set(s, (inFlight.get(s) ?? 0) + 1);
+    most.set(s, Math.max(most.get(s) ?? 0, inFlight.get(s)!));
+    await new Promise((res) => setTimeout(res, 20));
+    inFlight.set(s, inFlight.get(s)! - 1);
+    return targetsFor(app);
+  });
+  for (const id of ['a1', 'a2', 'a3']) store.save(contract(id, 'site-a'));
+  const run = (id: string, s: string) => { site = s; return r.check(id); };
+  await Promise.all([run('a1', 'site-a'), run('a2', 'site-a'), run('a3', 'site-a')]);
+  assert.equal(most.get('site-a'), 1, 'never two checks of one site at once');
+});

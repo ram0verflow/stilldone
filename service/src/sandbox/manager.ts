@@ -148,7 +148,9 @@ export class SandboxManager {
       upgradeImage: 'mirror.gcr.io/library/postgres:16-alpine',
       ttlMs: 6 * 60 * 60 * 1000,
       memory: '512m',
-      cpus: '0.5',
+      // Half a CPU throttled psql's start-up enough to push the app's /health
+      // from ~150 ms to ~500 ms whenever a check touched the database too.
+      cpus: '1',
       runtime: process.env.SANDBOX_RUNTIME ?? '',
       maxSandboxes: Number(process.env.MAX_SANDBOXES ?? 20),
       maxCreating: 2,
