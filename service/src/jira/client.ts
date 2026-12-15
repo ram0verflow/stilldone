@@ -26,7 +26,9 @@ export class JiraClient {
   private async call(method: string, path: string, body?: unknown): Promise<unknown> {
     const init: RequestInit = {
       method,
-      headers: { authorization: `Bearer ${this.o.token}`, accept: 'application/json', 'content-type': 'application/json' },
+      // Names come back in the app user's locale otherwise (the live site
+      // answered '待办' and '已完成' for To Do and Done).
+      headers: { authorization: `Bearer ${this.o.token}`, accept: 'application/json', 'accept-language': 'en-US', 'content-type': 'application/json' },
       signal: AbortSignal.timeout(10_000),
     };
     if (body !== undefined) init.body = JSON.stringify(body);
