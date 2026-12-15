@@ -89,7 +89,8 @@ test('only a bare approval approves; anything else is an edit (audit H9)', async
   const noThanks = await say(s, d.contextId, 'no thanks, use table orders instead');
   assert.equal(noThanks.status.state, 'TASK_STATE_INPUT_REQUIRED', '"no thanks, ..." is an edit, not a decline');
   const declined = await say(s, d.contextId, 'no');
-  assert.equal(declined.status.state, 'TASK_STATE_REJECTED');
+  assert.equal(declined.status.state, 'TASK_STATE_COMPLETED', 'Jira shows REJECTED as "paused"');
+  assert.match(text(declined), /won't track/);
 });
 
 test('remove N drops that check', async () => {

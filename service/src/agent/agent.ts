@@ -173,7 +173,7 @@ export class StillDoneAgent {
       };
       this.ask(ctx, task, pending, facts);
     } catch (e) {
-      this.save(ctx.siteId, task, 'TASK_STATE_FAILED', `I couldn't prepare a draft: ${(e as Error).message}`, ctx.issueKey);
+      this.save(ctx.siteId, task, 'TASK_STATE_FAILED', `I couldn't prepare a draft: ${(e as Error).message}. Assign the work item to me again to retry.`, ctx.issueKey);
     }
   }
 
@@ -201,7 +201,8 @@ export class StillDoneAgent {
     const word = text.toLowerCase().replace(/[\s.!]+$/, '');
     if (DECLINE.has(word)) {
       this.o.tasks.clearPending(r.task.id);
-      return this.save(ctx.siteId, r.task, 'TASK_STATE_REJECTED', `Understood. I won't track an outcome for ${p.issueKey}.`, p.issueKey);
+      // COMPLETED, not REJECTED: Jira shows a rejected task as "paused", as if it waited on someone.
+      return this.save(ctx.siteId, r.task, 'TASK_STATE_COMPLETED', `Understood. I won't track an outcome for ${p.issueKey}. Assign it to me again if you change your mind.`, p.issueKey);
     }
     if (APPROVE.has(word)) {
       if (!p.probes.length) return this.save(ctx.siteId, r.task, 'TASK_STATE_INPUT_REQUIRED', `There is nothing to approve yet. ${HELP}`, p.issueKey);
@@ -256,7 +257,8 @@ export class StillDoneAgent {
       else text = [`Not true yet. ${contract.issueKey} does not hold right now:`, evidence, '', `I'm watching it and will move ${contract.issueKey} to done, with evidence, once it holds.`].join('\n');
       this.save(siteId, task, 'TASK_STATE_COMPLETED', text, contract.issueKey, contractId);
     } catch (err) {
-      this.save(siteId, task, 'TASK_STATE_FAILED', `I couldn't run the checks: ${String(err)}`, contract.issueKey, contractId);
+      // The contract is saved and the reconciler keeps checking it, so the request itself succeeded.
+      this.save(siteId, task, 'TASK_STATE_COMPLETED', `Approved, but I couldn't run the checks just now (${(err as Error)?.message ?? String(err)}). I'll keep trying and update ${contract.issueKey} with evidence.`, contract.issueKey, contractId);
     }
   }
 
@@ -326,13 +328,14 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   const removed = p.probes.length - next.length;
   const added = m.wanted.filter((w) => !next.some((x) => x.check.id === w.check.id));
   next = [...next.filter((x) => x.check.kind !== 'attestation' || !added.length), ...added];
+  const refusedNote = m.refused?.length ? `I won't check ${m.refused.join('; ')}.` : '';
   if (!removed && !added.length) {
-    return { pending: p, note: `I didn't understand that as a change. ${HELP}` };
+    return { pending: p, note: refusedNote || `I didn't understand that as a change. ${HELP}` };
   }
   const parts = [];
   if (added.length) parts.push(`added ${added.map((a) => `"${a.check.title}"`).join(', ')}`);
   if (removed) parts.push(`removed ${removedTitles.join(', ')}`);
-  return { pending: { ...p, probes: next }, note: `Changed: ${parts.join('; ')}.` };
+  return { pending: { ...p, probes: next }, note: [`Changed: ${parts.join('; ')}.`, refusedNote].filter(Boolean).join(' ') };
 }
 
 /** "02:45 UTC on 15 Dec 2026": a comment reader shouldn't parse an ISO timestamp. */
