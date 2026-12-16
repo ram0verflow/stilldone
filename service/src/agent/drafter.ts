@@ -37,6 +37,8 @@ export interface SandboxFacts {
   backups: boolean;
   /** Rows per table right now, for "no rows lost" baselines. */
   rowCounts?: Record<string, number>;
+  /** Set when the facts come from the site's private-network runner: checks then run there. */
+  via?: 'runner';
 }
 
 /** What is known about the work item itself. */

@@ -13,7 +13,8 @@
     "test:unit": "node --test --import tsx --test-reporter=spec test/unit/*.test.ts",
     "test:integration": "node --test --import tsx --test-reporter=spec test/integration/*.test.ts",
     "demo": "tsx scripts/demo.ts",
-    "start": "tsx src/main.ts"
+    "start": "tsx src/main.ts",
+    "runner": "tsx src/runner/cli.ts"
   },
   "license": "MIT",
   "dependencies": {

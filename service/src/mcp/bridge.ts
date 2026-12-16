@@ -29,7 +29,17 @@ export interface McpOptions {
   facts: (siteId: string) => Promise<SandboxFacts>;
   now?: () => number;
   log?: (line: string) => void;
+  /**
+   * The audit trail: what a coding agent changed is posted as a comment on the
+   * site's broken work items, so the change is on record where people look.
+   */
+  comment?: (siteId: string, issueKey: string, text: string) => void;
+  /** How long to gather a burst of changes into one comment. */
+  auditDelayMs?: number;
 }
+
+/** One change a coding agent made in the sandbox. */
+export interface AuditEntry { at: number; tool: string; detail: string; ok: boolean }
 
 interface Session {
   id: string;
@@ -69,6 +79,7 @@ const STATE_WORDS: Record<string, string> = {
 export class McpBridge {
   private sessions = new Map<string, Session>();
   private codes = new Map<string, string>();
+  private audit = new Map<string, { entries: AuditEntry[]; keys: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
   private failures = new Map<string, number[]>();
   private now: () => number;
 
@@ -204,7 +215,14 @@ export class McpBridge {
       case 'sandbox_action': {
         const action = String(a.action ?? '');
         if (!this.o.sandbox || !Object.hasOwn(this.o.sandbox.actions, action)) throw new Error('Unknown action.');
-        return this.o.sandbox.act(siteId, action);
+        try {
+          const done = await this.o.sandbox.act(siteId, action);
+          this.record(siteId, { at: this.now(), tool: 'sandbox_action', detail: `${this.o.sandbox.actions[action]} (${action})`, ok: true });
+          return done;
+        } catch (e) {
+          this.record(siteId, { at: this.now(), tool: 'sandbox_action', detail: `${this.o.sandbox.actions[action]} (${action})`, ok: false });
+          throw e;
+        }
       }
       case 'run_sql':
       case 'run_shell': {
@@ -213,10 +231,45 @@ export class McpBridge {
         if (!input.trim()) throw new Error('Nothing to run.');
         const service = a.service === 'app' ? 'app' : 'db';
         const r = await this.o.sandbox.console(siteId, name === 'run_sql' ? 'sql' : 'shell', input, name === 'run_sql' ? 'db' : service);
+        this.record(siteId, { at: this.now(), tool: name, detail: oneLine(input), ok: r.ok });
         return r.output || (r.ok ? '(no output)' : '(failed, no output)');
       }
       default: throw new Error(`Unknown tool ${name}.`);
     }
+  }
+
+  /** Notes a change and posts the burst as one comment once the agent goes quiet. */
+  private record(siteId: string, e: AuditEntry): void {
+    this.o.log?.(`mcp ${siteId} ${e.tool} ${e.ok ? 'ok' : 'failed'}: ${e.detail}`);
+    const a = this.audit.get(siteId) ?? { entries: [], keys: new Set<string>() };
+    a.entries.push(e);
+    // The work items open at the time of the change: a fix that closes them still lands on them.
+    for (const k of this.openKeys(siteId)) a.keys.add(k);
+    if (a.entries.length > 50) a.entries.splice(0, a.entries.length - 50);
+    if (a.timer) clearTimeout(a.timer);
+    a.timer = setTimeout(() => this.flushAudit(siteId), this.o.auditDelayMs ?? 30_000);
+    a.timer.unref?.();
+    this.audit.set(siteId, a);
+  }
+
+  private openKeys(siteId: string): string[] {
+    return this.o.contracts.bySite(siteId).filter((c) => this.o.contracts.isActive(c.id))
+      .filter((c) => ['broken', 'suspect', 'repairing', 'not_yet'].includes(this.o.contracts.status(c.id)?.state ?? ''))
+      .map((c) => c.issueKey);
+  }
+
+  /** Posts the gathered changes on the work items that were open while they were made. */
+  flushAudit(siteId: string): number {
+    const a = this.audit.get(siteId);
+    this.audit.delete(siteId);
+    if (!a?.entries.length || !this.o.comment) return 0;
+    if (a.timer) clearTimeout(a.timer);
+    const keys = a.keys;
+    const lines = a.entries.map((e) => `- ${new Date(e.at).toISOString().slice(11, 19)} UTC · ${TOOL_WORDS[e.tool] ?? e.tool}: ${e.detail}${e.ok ? '' : ' (failed)'}`);
+    const text = [`Still Done: While this was open, a coding agent connected over MCP changed this site's sandbox:`, ...lines,
+      '', 'It was paired from the Still Done panel. Only Still Done\'s own checks decide whether this is done again.'].join('\n');
+    for (const k of keys) this.o.comment(siteId, k, text);
+    return keys.size;
   }
 
   private pair(s: Session): string {
@@ -308,4 +361,11 @@ function issueKeyOf(a: Json): string {
   const k = String(a.issueKey ?? '').trim().toUpperCase();
   if (!ISSUE.test(k)) throw new Error('issueKey must look like MOBL-76.');
   return k;
+}
+
+const TOOL_WORDS: Record<string, string> = { sandbox_action: 'ran the action', run_sql: 'ran SQL', run_shell: 'ran a command' };
+
+function oneLine(s: string): string {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > 160 ? `${t.slice(0, 157)}…` : t;
 }

@@ -20,8 +20,10 @@ function setup() {
   const events: ReconcileEvent[] = [];
   const reconciler = new Reconciler({ store: contracts, clock: () => new Date(now), confirmDelayMs: 0, targetsFor: async () => targetsFor(app), onEvent: (e) => events.push(e) });
   const ran: string[] = [];
+  const comments: { siteId: string; issueKey: string; text: string }[] = [];
   const mcp = new McpBridge({
-    contracts, checkContract: (id) => reconciler.check(id), facts: async () => SHOP_FACTS, now: () => now,
+    contracts, checkContract: (id) => reconciler.check(id), facts: async () => SHOP_FACTS, now: () => now, auditDelayMs: 60_000,
+    comment: (siteId, issueKey, text) => comments.push({ siteId, issueKey, text }),
     sandbox: { actions: { 'start-app': 'Start the app' }, consoleEnabled: true, act: async (_s, a) => { ran.push(a); return 'ok'; }, console: async (_s, k, i) => ({ ok: true, output: `${k}:${i}` }) },
   });
   const c: Contract = {
@@ -42,7 +44,7 @@ function setup() {
     return { text: body.result.content[0]!.text, isError: !!body.result.isError };
   };
   return {
-    mcp, contracts, reconciler, events, ran, rpc, tool, advance: (ms: number) => { now += ms; },
+    mcp, contracts, reconciler, events, ran, rpc, tool, comments, advance: (ms: number) => { now += ms; },
     connect: async () => { const r = await rpc('initialize', { protocolVersion: '2025-06-18' }, undefined); sid = r.headers['mcp-session-id']; return r; },
   };
 }
@@ -118,6 +120,16 @@ test('the repair loop: list, evidence, fix in the sandbox, recheck closes it aga
   assert.equal(fixed.holds, true);
   assert.match(fixed.next, /Still Done · QA is closing MOBL-77/);
   assert.ok(s.events.some((e) => e.type === 'restored'));
+
+  // The audit trail: what the agent changed lands on the work item it was fixing, even once it holds again.
+  assert.equal(s.mcp.flushAudit('site-1'), 1);
+  assert.equal(s.comments.length, 1);
+  assert.equal(s.comments[0]!.issueKey, 'MOBL-77');
+  assert.match(s.comments[0]!.text, /^Still Done: While this was open, a coding agent/);
+  assert.match(s.comments[0]!.text, /ran the action: Start the app \(start-app\)/);
+  assert.match(s.comments[0]!.text, /ran SQL: select 1/);
+  assert.doesNotMatch(s.comments[0]!.text, /rm -rf/);
+  assert.equal(s.mcp.flushAudit('site-1'), 0);
 });
 
 test('another site\'s work items are out of reach', async () => {

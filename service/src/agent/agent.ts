@@ -186,6 +186,7 @@ export class StillDoneAgent {
 
   /** Shows the draft, or asks what to check when nothing in the work item matched. */
   private ask(ctx: ContextRecord, task: { id: string; contextId: string }, p: Pending, facts: SandboxFacts, notes: string[] = []): void {
+    p = onRunner(p, facts);
     this.o.tasks.setPending(task.id, p);
     if (!p.probes.length) {
       const lines = ctx.role
@@ -385,4 +386,22 @@ function humanSec(s: number): string {
   if (s < 90) return `${s} seconds`;
   if (s < 5400) return `${Math.round(s / 60)} minutes`;
   return `${Math.round(s / 3600)} hours`;
+}
+
+/**
+ * With a private-network runner paired, database and app checks run on it,
+ * against the team's own systems, instead of in the demo sandbox. Commands
+ * never go to a runner, so exec checks are left out.
+ */
+export function onRunner(p: Pending, facts: SandboxFacts): Pending {
+  if (facts.via !== 'runner') return p;
+  const probes = p.probes.flatMap((x) => {
+    const c = x.check;
+    if (c.kind === 'exec') return [];
+    if ((c.kind === 'http' || c.kind === 'sql') && !c.target.startsWith('runner:')) {
+      return [{ check: { ...c, target: `runner:${c.target}` }, why: `${x.why} It runs on your private runner, inside your network.` }];
+    }
+    return [x];
+  });
+  return { ...p, probes };
 }

@@ -93,20 +93,26 @@ function Console() {
 }
 
 /** Pairs a coding agent (Claude Code, over MCP) with this site, using the code it shows. No keys. */
-function CodingAgent({ paired, onChange }) {
+function CodingAgent({ paired, runner, onChange }) {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState('');
   const [msg, setMsg] = useState();
   const [busy, setBusy] = useState(false);
   const pair = async () => {
     setBusy(true);
-    try { await call('/panel/pair', { code }); setMsg({ appearance: 'success', text: 'Connected. The coding agent can now see what is broken on this site and work in its sandbox. Only Still Done\'s own checks close a work item.' }); onChange(); }
+    try {
+      const r = await call('/panel/pair', { code });
+      setMsg({ appearance: 'success', text: r.runner
+        ? `Paired the private runner "${r.runner.name}". New drafts on this site check your own database and app through it, read-only.`
+        : 'Connected. The coding agent can now see what is broken on this site and work in its sandbox. Only Still Done\'s own checks close a work item.' });
+      onChange();
+    }
     catch (e) { setMsg({ appearance: 'error', text: String(e.message ?? e) }); }
     setBusy(false);
   };
   const unpair = async () => {
     setBusy(true);
-    try { await call('/panel/unpair'); setMsg({ appearance: 'information', text: 'Disconnected every coding agent from this site.' }); onChange(); }
+    try { await call('/panel/unpair'); setMsg({ appearance: 'information', text: 'Disconnected every coding agent and runner from this site.' }); onChange(); }
     catch (e) { setMsg({ appearance: 'error', text: String(e.message ?? e) }); }
     setBusy(false);
   };
@@ -116,13 +122,14 @@ function CodingAgent({ paired, onChange }) {
         <Heading size="xsmall">Coding agent{paired ? ` (${paired} connected)` : ''}</Heading>
         <Button spacing="compact" appearance="subtle" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Connect a coding agent'}</Button>
       </Inline>
+      {runner && <Text size="small">Private runner: {runner.name}, last seen {runner.lastSeenSec} s ago{runner.tables ? ` · ${runner.tables} tables` : ''}</Text>}
       {open && (
         <Stack space="space.100">
           <Text size="small">Add Still Done to Claude Code (or any MCP client) at https://16-4-107-130.sslip.io/mcp, ask it to pair, and enter the code it shows here.</Text>
           <Inline space="space.100" alignBlock="center">
             <Textfield onChange={(e) => setCode(e.target.value)} placeholder="ABC-123" />
             <LoadingButton spacing="compact" appearance="primary" isLoading={busy} onClick={pair}>Pair</LoadingButton>
-            {paired > 0 && <Button spacing="compact" appearance="subtle" isDisabled={busy} onClick={unpair}>Disconnect all</Button>}
+            {(paired > 0 || runner) && <Button spacing="compact" appearance="subtle" isDisabled={busy} onClick={unpair}>Disconnect all</Button>}
           </Inline>
           {msg && <SectionMessage appearance={msg.appearance}><Text>{msg.text}</Text></SectionMessage>}
         </Stack>
@@ -251,7 +258,7 @@ function App() {
           {data.console && <Console />}
         </Stack>
       )}
-      {data.codingAgents !== undefined && <CodingAgent paired={data.codingAgents} onChange={load} />}
+      {data.codingAgents !== undefined && <CodingAgent paired={data.codingAgents} runner={data.runner} onChange={load} />}
     </Stack>
   );
 }

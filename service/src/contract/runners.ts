@@ -20,6 +20,11 @@ export interface TargetResolver {
   outcomeOf?(issueKey: string): string | undefined;
   /** Fetches a public address; tests stand in for the internet here. */
   fetchPublic?: typeof fetchPublic;
+  /**
+   * Runs a check whose target is `runner:<name>` on the site's private-network
+   * runner (runner/hub.ts). Undefined means no runner answered.
+   */
+  remote?(check: Check): Promise<Evidence | undefined>;
 }
 
 /** What Jira checks read. */
@@ -43,6 +48,11 @@ export async function runCheck(check: Check, targets: TargetResolver, now = new 
   const started = performance.now();
   const base = { checkId: check.id, at: now.toISOString() };
   try {
+    if ((check.kind === 'http' || check.kind === 'sql') && check.target.startsWith('runner:')) {
+      const e = await targets.remote?.(check);
+      if (!e) throw new TargetUnavailable('no private runner answered for this site');
+      return { ...e, checkId: check.id, at: base.at };
+    }
     const r = await dispatch(check, targets, now);
     return { ...base, ...r, ms: Math.round(performance.now() - started) };
   } catch (err) {

@@ -104,7 +104,18 @@ Still Done is also an MCP server at `https://16-4-107-130.sslip.io/mcp`. With Cl
 claude mcp add --transport http stilldone https://16-4-107-130.sslip.io/mcp
 ```
 
-Ask it to pair with Still Done. It shows a code like `ABC-123`; in any work item's **Still Done** panel, open **Coding agent → Connect a coding agent** and enter the code. No keys are copied anywhere: the code works once, for 10 minutes, and ties only that session to your site. The agent can list what is broken, read the evidence, work in your practice sandbox (SQL, shell, the same actions as the panel) and ask for a re-check. It can't close a work item: only Still Done's own checks do. **Disconnect all** in the panel ends every session.
+Ask it to pair with Still Done. It shows a code like `ABC-123`; in any work item's **Still Done** panel, open **Coding agent → Connect a coding agent** and enter the code. No keys are copied anywhere: the code works once, for 10 minutes, and ties only that session to your site. The agent can list what is broken, read the evidence, work in your practice sandbox (SQL, shell, the same actions as the panel) and ask for a re-check. It can't close a work item: only Still Done's own checks do. Everything it changes in the sandbox is posted as a Still Done comment on the work items that were open at the time, so the fix is on record. **Disconnect all** in the panel ends every session.
+
+## 11. Your own systems (optional)
+
+The practice sandbox is for trying Still Done safely. To check a real internal database or service, run the private-network runner next to it; it only connects out, so nothing needs to be opened:
+
+```
+cd service && npm ci
+STILLDONE_URL=https://16-4-107-130.sslip.io RUNNER_DB_URL=postgres://readonly@db.internal/shop RUNNER_APP_URL=http://app.internal:8080 npm run runner
+```
+
+It prints a code; enter it in the same **Connect a coding agent** box. From then on new drafts on your site check your own database and app, read-only, and only the evidence leaves your network.
 
 ## Good to know
 

@@ -3,6 +3,7 @@ import type { StillDoneAgent } from './agent/agent.js';
 import { handleRpc } from './a2a/rpc.js';
 import type { Role } from './agent/roles.js';
 import type { McpBridge } from './mcp/bridge.js';
+import type { RunnerHub } from './runner/hub.js';
 import { overview, ProjectNotVisible, seedSample, type ProjectJira } from './project.js';
 import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
@@ -57,6 +58,8 @@ export interface ServerDeps {
   projectJira?: (cloudId: string, userToken: string) => ProjectJira;
   /** Still Done as an MCP server for coding agents, paired from the panel. */
   mcp?: McpBridge;
+  /** Private-network runners, paired from the panel with the same code box. */
+  runners?: RunnerHub;
   /** Runs a contract's checks now (the panel's "Check now"). */
   checkContract?: (contractId: string) => Promise<unknown>;
   clock?: () => Date;
@@ -199,6 +202,7 @@ export function createServer(d: ServerDeps): http.Server {
     return { claims, cloudId };
   };
 
+  let helloTimes: number[] = [];
   const server = http.createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0] ?? '/';
     try {
@@ -218,6 +222,34 @@ export function createServer(d: ServerDeps): http.Server {
         return;
       }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+
+      // Private-network runners connect out to us; see runner/hub.ts. Like
+      // /mcp there is no Forge token: a runner does nothing until a person
+      // in Jira enters its code in the panel.
+      if (path.startsWith('/runner/') && d.runners) {
+        const hub = d.runners;
+        if (path === '/runner/hello') {
+          const now = Date.now();
+          helloTimes = helloTimes.filter((t) => now - t < 60_000);
+          if (helloTimes.length >= 30) return send(res, 429, { error: 'Too many runners starting; try again in a minute.' });
+          helloTimes.push(now);
+          const b = await readJson<{ name?: string; facts?: Record<string, unknown> }>(req);
+          const r = hub.hello(String(b.name ?? ''), (b.facts ?? {}) as never);
+          return 'error' in r ? send(res, 503, r) : send(res, 200, r);
+        }
+        const auth = header(req, 'authorization');
+        if (path === '/runner/next') {
+          const b = await readJson<{ facts?: Record<string, unknown> }>(req);
+          const r = await hub.next(auth, b.facts as never);
+          return send(res, r.status === 'unknown' ? 401 : 200, r);
+        }
+        if (path === '/runner/result') {
+          const b = await readJson<{ jobId?: string; evidence?: Record<string, unknown> }>(req);
+          if (typeof b.jobId !== 'string') return send(res, 400, { error: 'bad jobId' });
+          return send(res, hub.result(auth, b.jobId, (b.evidence ?? {}) as never) ? 200 : 404, {});
+        }
+        return send(res, 404, { error: 'not found' });
+      }
 
       // The generalist and its three teammates: one route each, so the role comes from the signed module key.
       if (path === '/a2a/json-rpc' || Object.hasOwn(TEAM_ROUTES, path)) {
@@ -248,6 +280,7 @@ export function createServer(d: ServerDeps): http.Server {
         d.outbox.purgeSite(cloudId);
         d.tasks.purgeSite(cloudId);
         d.mcp?.unpairSite(cloudId);
+        d.runners?.unpairSite(cloudId);
         void d.onUninstall?.(cloudId).catch((e) => log(`sandbox removal failed: ${String(e)}`));
         return send(res, 200, { ok: true });
       }
@@ -286,16 +319,24 @@ export function createServer(d: ServerDeps): http.Server {
           running: running.get(cloudId) ?? null, lastAction: lastAction.get(cloudId) ?? null,
           pendingJiraUpdates: d.outbox.pending(cloudId).filter((o) => o.issueKey === issueKey).length,
           ...(d.mcp ? { codingAgents: d.mcp.pairedOn(cloudId) } : {}),
+          ...(d.runners?.status(cloudId) ? { runner: d.runners.status(cloudId) } : {}),
         });
       }
 
       // A person pairs a coding agent's MCP session with this site, or ends all of them.
       if (path === '/panel/pair' || path === '/panel/unpair') {
         const { claims, cloudId } = await authed(req, path);
-        if (!d.mcp) return send(res, 404, { error: 'not found' });
-        if (path === '/panel/unpair') return send(res, 200, { ok: true, ended: d.mcp.unpairSite(cloudId) });
+        if (!d.mcp && !d.runners) return send(res, 404, { error: 'not found' });
+        if (path === '/panel/unpair') return send(res, 200, { ok: true, ended: (d.mcp?.unpairSite(cloudId) ?? 0) + (d.runners?.unpairSite(cloudId) ?? 0) });
         const { code } = await readJson<{ code?: string }>(req);
         if (typeof code !== 'string' || code.length > 20) return send(res, 400, { error: 'Enter the code the coding agent showed.' });
+        // The same box pairs a private-network runner: its code is one the hub handed out.
+        if (d.runners?.hasCode(code)) {
+          const r = d.runners.approve(code, cloudId);
+          log(`runner paired on ${cloudId}: ${r.ok}`);
+          return r.ok ? send(res, 200, { ok: true, runner: d.runners.status(cloudId), codingAgents: d.mcp?.pairedOn(cloudId) ?? 0 }) : send(res, 400, { error: r.error });
+        }
+        if (!d.mcp) return send(res, 400, { error: 'That code is unknown or expired.' });
         const r = d.mcp.approve(code, cloudId, claims.principal);
         return r.ok ? send(res, 200, { ok: true, codingAgents: d.mcp.pairedOn(cloudId) }) : send(res, 400, { error: r.error });
       }

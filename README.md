@@ -20,7 +20,7 @@ Rovo chat ──actions (FIT, as the user)──▶ │                   ▲
 | Public web addresses | an https address answers a status, within a time, showing a text (SSRF-guarded: public addresses only, pinned DNS, no redirects) | yes |
 | A person | a sign-off that expires after N days | yes |
 | The site's practice sandbox | Postgres version, table row counts kept, an endpoint answers in time, the latest backup restores; break and restore actions in the panel | yes, for trying Still Done safely |
-| A team's private systems | the same SQL, HTTP and command checks against an internal database or service | **not built**: needs a small runner inside the team's network that runs the same check contract and reports back; the check runners take their targets through one interface (`TargetResolver` in `src/contract/runners.ts`), so that runner is the missing piece, not a redesign |
+| A team's private systems | the same SQL and HTTP checks against an internal database or service | yes, through the private-network runner (`npm run runner` in `service/`): it runs inside the team's network, only connects out over HTTPS, is paired with a one-time code from the Jira panel, runs read-only SQL (role, `default_transaction_read_only`, `BEGIN READ ONLY`, one statement) and HTTP only, never commands, and sends back evidence. With it paired, new drafts point their database and app checks at it; if it goes away those checks are inconclusive, not failed |
 
 ## Layout
 
@@ -32,7 +32,8 @@ Rovo chat ──actions (FIT, as the user)──▶ │                   ▲
   - `src/jira/` outbox (leases, per-work-item order, retries, sent at once while a system token is valid) + Jira REST client
   - `src/rovo/` the Ask Still Done actions, reading Jira as the asking user
   - `src/agent/roles.ts` the SRE, QA and PM agents: which checks each owns
-  - `src/mcp/bridge.ts` the MCP server for coding agents (pairing codes, tools, limits)
+  - `src/mcp/bridge.ts` the MCP server for coding agents (pairing codes, tools, limits, and the audit trail: every sandbox change an agent makes is posted as a comment on the work items it was fixing)
+  - `src/runner/` the private-network runner (`cli.ts`) and the service side that pairs it and hands it checks (`hub.ts`)
   - `src/project.ts` the project page and the sample release tree
   - `src/legal.ts` the privacy, terms and support pages
   - `src/sandbox/` per-site sandbox manager; `sandbox/bin/` scripts inside it

@@ -24,6 +24,7 @@ import { jiraView, SystemTokens } from './jira/view.js';
 import { TargetUnavailable, type TargetResolver } from './contract/runners.js';
 import { createServer } from './server.js';
 import { McpBridge } from './mcp/bridge.js';
+import { RunnerHub } from './runner/hub.js';
 import { InstallationStore, sandboxUsage } from './tenants.js';
 
 const appId = process.env.FORGE_APP_ID;
@@ -55,6 +56,8 @@ const jiraFor = (siteId: string) => (token: string) => new JiraClient({ cloudId:
  * checks. A missing sandbox only makes sandbox checks inconclusive, so a
  * contract of Jira checks alone needs no sandbox.
  */
+const runners = new RunnerHub();
+
 const targetsFor = async (siteId: string): Promise<TargetResolver> => {
   let sandbox: TargetResolver | undefined;
   let why: unknown;
@@ -69,6 +72,7 @@ const targetsFor = async (siteId: string): Promise<TargetResolver> => {
       const c = contracts.forIssue(siteId, issueKey).find((x) => contracts.isActive(x.id));
       return c ? contracts.status(c.id)?.state : undefined;
     },
+    remote: (check) => runners.run(siteId, check),
   };
 };
 
@@ -80,6 +84,9 @@ const reconciler = new Reconciler({
 });
 
 const facts = async (siteId: string): Promise<SandboxFacts> => {
+  // A paired runner describes the team's own systems; drafts then target those.
+  const own = runners.facts(siteId);
+  if (own) return own;
   try {
     return await readFacts(await sandboxes.targets(siteId));
   } catch {
@@ -135,10 +142,11 @@ const sandboxApi = {
     return out;
   },
 };
-const mcp = new McpBridge({ contracts, checkContract: (id) => reconciler.check(id), sandbox: sandboxApi, facts, log: (l) => console.log(l) });
+const mcp = new McpBridge({ contracts, checkContract: (id) => reconciler.check(id), sandbox: sandboxApi, facts, log: (l) => console.log(l), comment: (siteId, issueKey, text) => outbox.add(siteId, issueKey, 'comment', text) });
 
 const server = createServer({
   mcp,
+  runners,
   agent, installs, contracts, outbox, tasks,
   rovo: new RovoActions({ contracts, reconciler, facts: rovoFacts }),
   tokens,
