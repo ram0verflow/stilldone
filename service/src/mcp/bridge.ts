@@ -156,12 +156,13 @@ export class McpBridge {
 
   // ---- tools ----
 
-  private tools(s: Session): Json[] {
+  private tools(_s: Session): Json[] {
     const issue = { issueKey: { type: 'string', description: 'Jira work item key, e.g. MOBL-76' } };
-    if (!s.siteId) {
-      return [{ name: 'pair', description: 'Get a pairing code. A person enters it in the Still Done panel of any Jira work item to connect this session to their site. Call this first.', inputSchema: { type: 'object', properties: {} } }];
-    }
+    // Every tool is listed from the start: clients read the list once, before
+    // pairing, so a list that grew after pairing would never be seen. Until a
+    // person pairs the session, every tool but pair refuses.
     const tools: Json[] = [
+      { name: 'pair', description: 'Get a pairing code. A person enters it in the Still Done panel of any Jira work item to connect this session to their site. Call this first; the other tools work once the session is paired.', inputSchema: { type: 'object', properties: {} } },
       { name: 'list_broken', description: 'Work items on the paired Jira site whose outcome does not hold right now, with the failing checks and what they saw.', inputSchema: { type: 'object', properties: {} } },
       { name: 'get_evidence', description: 'A work item\'s outcome contract: every check, its latest result with observed and expected values, and recent history.', inputSchema: { type: 'object', properties: issue, required: ['issueKey'] } },
       { name: 'sandbox_status', description: 'What the practice sandbox has right now: Postgres version, tables, routes, backups.', inputSchema: { type: 'object', properties: {} } },

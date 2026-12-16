@@ -49,12 +49,15 @@ function setup() {
 
 const toolNames = (r: { body?: unknown }) => (r.body as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
 
-test('a new session only offers pair, and nothing works until a person enters the code', async () => {
+test('every tool is listed from the start, but nothing works until a person enters the code', async () => {
   const s = setup();
   const init = await s.connect();
   assert.equal(init.status, 200);
   assert.ok(init.headers['mcp-session-id']);
-  assert.deepEqual(toolNames(await s.rpc('tools/list')), ['pair']);
+  // Listed before pairing: clients read the list once and never again.
+  const before = toolNames(await s.rpc('tools/list'));
+  assert.equal(before[0], 'pair');
+  assert.ok(before.includes('list_broken') && before.includes('recheck'));
   const denied = await s.tool('list_broken');
   assert.ok(denied.isError);
   assert.match(denied.text, /Not paired/);
