@@ -140,6 +140,17 @@ printf '%s\n' '[Unit]' 'Description=Back up the Still Done database daily' '' \
 systemctl daemon-reload
 systemctl enable -q --now stilldone-backup.timer
 
+echo "== monitoring (pushes to the ntfy topic in /etc/stilldone/monitor.env)"
+mkdir -p /etc/stilldone
+[ -f /etc/stilldone/monitor.env ] || { echo "NTFY_TOPIC=stilldone-$(openssl rand -hex 8)" > /etc/stilldone/monitor.env; chmod 600 /etc/stilldone/monitor.env; }
+install -m 0755 "$REPO/scripts/monitor.sh" /usr/local/sbin/stilldone-monitor
+printf '%s\n' '[Unit]' 'Description=Check Still Done and push an alert when it changes' '' \
+  '[Service]' 'Type=oneshot' "ExecStart=/usr/local/sbin/stilldone-monitor $HOST" > /etc/systemd/system/stilldone-monitor.service
+printf '%s\n' '[Unit]' 'Description=Check Still Done every 5 minutes' '' \
+  '[Timer]' 'OnBootSec=2min' 'OnUnitActiveSec=5min' '' '[Install]' 'WantedBy=timers.target' > /etc/systemd/system/stilldone-monitor.timer
+systemctl daemon-reload
+systemctl enable -q --now stilldone-monitor.timer
+
 systemctl daemon-reload
 systemctl enable -q --now stilldone
 systemctl restart stilldone
