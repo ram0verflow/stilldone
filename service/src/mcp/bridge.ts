@@ -1,4 +1,4 @@
-// Still Done as an MCP server, so a coding agent such as Claude Code can
+// Still Done as an MCP server, so any coding agent (Claude Code, Codex, Gemini CLI, Cursor, VS Code, ...) can
 // repair what broke: it asks what is broken, reads the evidence, works in the
 // site's practice sandbox, and asks for a re-check. Still Done never takes the
 // coding agent's word for it: only its own checks close the work item again.
@@ -66,7 +66,7 @@ export const MCP_LIMITS = {
   failedWindowMs: 10 * 60_000,
 } as const;
 
-const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 // No 0/O, 1/I/L: the code is read off one screen and typed into another.
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ISSUE = /^[A-Z][A-Z0-9_]*-\d+$/;
@@ -92,7 +92,16 @@ export class McpBridge {
     this.expire();
     let msg: RpcMsg;
     try { msg = JSON.parse(raw) as RpcMsg; } catch { return this.rpcError(null, -32700, 'Parse error', 400); }
-    if (Array.isArray(msg)) return this.rpcError(null, -32600, 'Batches are not supported', 400);
+    // Batches (allowed by the 2025-03-26 revision): each message on its own, answers in one array.
+    if (Array.isArray(msg)) {
+      const list = msg as unknown[];
+      if (!list.length || list.length > 20) return this.rpcError(null, -32600, 'Invalid batch', 400);
+      if (list.some((m) => (m as RpcMsg)?.method === 'initialize')) return this.rpcError(null, -32600, 'initialize cannot be batched', 400);
+      const replies = await Promise.all(list.map((m) => this.handle(JSON.stringify(m), sessionHeader)));
+      if (replies.some((r) => r.status === 404)) return replies.find((r) => r.status === 404)!;
+      const bodies = replies.map((r) => r.body).filter((b) => b !== undefined);
+      return bodies.length ? { status: 200, headers: {}, body: bodies } : { status: 202, headers: {} };
+    }
     if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return this.rpcError(msg?.id ?? null, -32600, 'Invalid request', 400);
     const isNotification = msg.id === undefined || msg.id === null;
 
@@ -118,6 +127,11 @@ export class McpBridge {
 
     if (isNotification) return { status: 202, headers: {} };
     if (msg.method === 'ping') return this.ok(msg.id!, {});
+    // Some clients ask for these whatever the server's capabilities say; empty answers keep them happy.
+    if (msg.method === 'resources/list') return this.ok(msg.id!, { resources: [] });
+    if (msg.method === 'resources/templates/list') return this.ok(msg.id!, { resourceTemplates: [] });
+    if (msg.method === 'prompts/list') return this.ok(msg.id!, { prompts: [] });
+    if (msg.method === 'logging/setLevel') return this.ok(msg.id!, {});
     if (msg.method === 'tools/list') return this.ok(msg.id!, { tools: this.tools(s) });
     if (msg.method === 'tools/call') {
       const name = String(msg.params?.name ?? '');

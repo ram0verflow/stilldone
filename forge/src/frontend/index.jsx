@@ -92,7 +92,7 @@ function Console() {
   );
 }
 
-/** Pairs a coding agent (Claude Code, over MCP) with this site, using the code it shows. No keys. */
+/** Pairs a coding agent (any MCP client) or a private runner with this site, using the code it shows. No keys. */
 function CodingAgent({ paired, runner, onChange }) {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState('');
@@ -125,7 +125,7 @@ function CodingAgent({ paired, runner, onChange }) {
       {runner && <Text size="small">Private runner: {runner.name}, last seen {runner.lastSeenSec} s ago{runner.tables ? ` · ${runner.tables} tables` : ''}</Text>}
       {open && (
         <Stack space="space.100">
-          <Text size="small">Add Still Done to Claude Code (or any MCP client) at https://16-4-107-130.sslip.io/mcp, ask it to pair, and enter the code it shows here.</Text>
+          <Text size="small">Add Still Done to your coding agent (Claude Code, Codex, Gemini CLI, Cursor, VS Code or any MCP client) at https://16-4-107-130.sslip.io/mcp, ask it to pair, and enter the code it shows here.</Text>
           <Inline space="space.100" alignBlock="center">
             <Textfield onChange={(e) => setCode(e.target.value)} placeholder="ABC-123" />
             <LoadingButton spacing="compact" appearance="primary" isLoading={busy} onClick={pair}>Pair</LoadingButton>

@@ -96,13 +96,18 @@ Ask Still Done reads Jira as you, so it only talks about work items you can see.
 
 Assign a work item to a specialist and it drafts only the checks it owns. Give **Still Done · SRE** a task that only says "keep every order" and it answers that nothing in it is its job and names **Still Done · QA**. Each agent signs its own comments ("Still Done · QA: this outcome stopped being true…").
 
-## 10. Connect a coding agent (optional, needs Claude Code or another MCP client)
+## 10. Connect a coding agent (optional, any MCP client)
 
-Still Done is also an MCP server at `https://16-4-107-130.sslip.io/mcp`. With Claude Code:
+Still Done is a standard MCP server (Streamable HTTP, no keys) at `https://16-4-107-130.sslip.io/mcp`, so it works with whichever coding agent you use:
 
-```
-claude mcp add --transport http stilldone https://16-4-107-130.sslip.io/mcp
-```
+| Agent | Add it with |
+|---|---|
+| Claude Code | `claude mcp add --transport http stilldone https://16-4-107-130.sslip.io/mcp` |
+| Codex CLI | `codex mcp add stilldone --url https://16-4-107-130.sslip.io/mcp` |
+| Gemini CLI | `gemini mcp add --transport http stilldone https://16-4-107-130.sslip.io/mcp` |
+| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"stilldone": {"url": "https://16-4-107-130.sslip.io/mcp"}}}` |
+| VS Code (Copilot agent mode) | `.vscode/mcp.json`: `{"servers": {"stilldone": {"type": "http", "url": "https://16-4-107-130.sslip.io/mcp"}}}` |
+| A client that only runs local (stdio) servers | `npx mcp-remote https://16-4-107-130.sslip.io/mcp` as the server command |
 
 Ask it to pair with Still Done. It shows a code like `ABC-123`; in any work item's **Still Done** panel, open **Coding agent → Connect a coding agent** and enter the code. No keys are copied anywhere: the code works once, for 10 minutes, and ties only that session to your site. The agent can list what is broken, read the evidence, work in your practice sandbox (SQL, shell, the same actions as the panel) and ask for a re-check. It can't close a work item: only Still Done's own checks do. Everything it changes in the sandbox is posted as a Still Done comment on the work items that were open at the time, so the fix is on record. **Disconnect all** in the panel ends every session.
 

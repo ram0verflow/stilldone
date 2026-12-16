@@ -32,7 +32,7 @@ Rovo chat ──actions (FIT, as the user)──▶ │                   ▲
   - `src/jira/` outbox (leases, per-work-item order, retries, sent at once while a system token is valid) + Jira REST client
   - `src/rovo/` the Ask Still Done actions, reading Jira as the asking user
   - `src/agent/roles.ts` the SRE, QA and PM agents: which checks each owns
-  - `src/mcp/bridge.ts` the MCP server for coding agents (pairing codes, tools, limits, and the audit trail: every sandbox change an agent makes is posted as a comment on the work items it was fixing)
+  - `src/mcp/bridge.ts` the MCP server for any coding agent (Streamable HTTP; tested with the official MCP SDK client; pairing codes, tools, limits, and the audit trail: every sandbox change an agent makes is posted as a comment on the work items it was fixing)
   - `src/runner/` the private-network runner (`cli.ts`) and the service side that pairs it and hands it checks (`hub.ts`)
   - `src/project.ts` the project page and the sample release tree
   - `src/legal.ts` the privacy, terms and support pages
