@@ -7,7 +7,7 @@ dir="${BACKUP_DIR:-/var/lib/postgresql/data/backups}"
 db="restore_orders_$$"
 createdb -U postgres "$db"
 trap 'dropdb -U postgres --if-exists "$db"' EXIT
-pg_restore -U postgres -d "$db" --no-owner -t orders "$dir/latest.dump" >/dev/null
+pg_restore -U postgres -d "$db" --no-owner "$dir/latest.dump" >/dev/null
 # The table and its id sequence come back together, or a half-restored table is rebuilt.
 if [ "$(psql -U postgres -d shop -tAc "select to_regclass('public.orders') is null or to_regclass('public.orders_id_seq') is null")" = t ]; then
   psql -U postgres -d shop -q -v ON_ERROR_STOP=1 -c 'DROP TABLE IF EXISTS orders CASCADE' -c 'DROP SEQUENCE IF EXISTS orders_id_seq CASCADE'
