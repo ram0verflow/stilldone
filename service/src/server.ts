@@ -1,6 +1,8 @@
 import http from 'node:http';
 import type { StillDoneAgent } from './agent/agent.js';
 import { handleRpc } from './a2a/rpc.js';
+import type { Role } from './agent/roles.js';
+import type { McpBridge } from './mcp/bridge.js';
 import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
 import type { ContractStore } from './contract/store.js';
@@ -46,6 +48,8 @@ export interface ServerDeps {
   jiraAsUser?: (cloudId: string, userToken: string) => JiraReader;
   /** Latest app system token per site, in memory, for checks that read Jira. */
   tokens?: SystemTokens;
+  /** Still Done as an MCP server for coding agents, paired from the panel. */
+  mcp?: McpBridge;
   /** Runs a contract's checks now (the panel's "Check now"). */
   checkContract?: (contractId: string) => Promise<unknown>;
   clock?: () => Date;
@@ -81,6 +85,11 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
+function header(req: http.IncomingMessage, name: string): string | undefined {
+  const v = req.headers[name];
+  return typeof v === 'string' && v ? v : undefined;
+}
+
 async function readJson<T>(req: http.IncomingMessage): Promise<T> {
   const raw = await readBody(req);
   try { return JSON.parse(raw || '{}') as T; } catch { throw new BadRequest('body is not JSON'); }
@@ -99,10 +108,16 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
 /** The Forge module allowed to call each backend route. */
 const ROUTE_OWNERS: Record<string, string> = {
   '/a2a/json-rpc': 'still-done-agent',
+  '/a2a/pm': 'still-done-pm',
+  '/a2a/sre': 'still-done-sre',
+  '/a2a/qa': 'still-done-qa',
   '/atlassian/installed': 'installed-trigger',
   '/atlassian/uninstall': 'uninstall-trigger',
   '/atlassian/tick': 'outbox-tick',
 };
+
+/** The specialist agents' routes; '/a2a/json-rpc' is the generalist. */
+const TEAM_ROUTES: Record<string, Role> = { '/a2a/pm': 'pm', '/a2a/sre': 'sre', '/a2a/qa': 'qa' };
 
 function caller(c: FitClaims): { type: string; key: string; fromUi: boolean } {
   const type = c.app.module?.type ?? '';
@@ -185,12 +200,24 @@ export function createServer(d: ServerDeps): http.Server {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
         return res.end(PAGES[path]);
       }
+      // MCP for coding agents. No Forge token: a session is useless until a
+      // person in Jira pairs it from the panel (see mcp/bridge.ts).
+      if (path === '/mcp' && d.mcp) {
+        if (req.method === 'DELETE') return send(res, d.mcp.end(header(req, 'mcp-session-id')) ? 200 : 404, {});
+        if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, DELETE' }).end(); return; }
+        const r = await d.mcp.handle(await readBody(req), header(req, 'mcp-session-id'));
+        if (r.body === undefined) { res.writeHead(r.status, r.headers).end(); return; }
+        res.writeHead(r.status, { 'content-type': 'application/json', ...r.headers }).end(JSON.stringify(r.body));
+        return;
+      }
       if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
 
-      if (path === '/a2a/json-rpc') {
+      // The generalist and its three teammates: one route each, so the role comes from the signed module key.
+      if (path === '/a2a/json-rpc' || Object.hasOwn(TEAM_ROUTES, path)) {
         const { claims, cloudId } = await authed(req, path);
         const body = await readBody(req);
-        const result = await handleRpc(body, { siteId: cloudId, ...(claims.principal ? { principal: claims.principal } : {}) }, d.agent);
+        const role = TEAM_ROUTES[path];
+        const result = await handleRpc(body, { siteId: cloudId, ...(claims.principal ? { principal: claims.principal } : {}), ...(role ? { role } : {}) }, d.agent);
         return send(res, 200, result);
       }
 
@@ -213,6 +240,7 @@ export function createServer(d: ServerDeps): http.Server {
         d.contracts.purgeSite(cloudId);
         d.outbox.purgeSite(cloudId);
         d.tasks.purgeSite(cloudId);
+        d.mcp?.unpairSite(cloudId);
         void d.onUninstall?.(cloudId).catch((e) => log(`sandbox removal failed: ${String(e)}`));
         return send(res, 200, { ok: true });
       }
@@ -250,7 +278,19 @@ export function createServer(d: ServerDeps): http.Server {
           issueKey, contracts: items, actions: d.sandbox?.actions ?? {}, console: !!d.sandbox?.consoleEnabled,
           running: running.get(cloudId) ?? null, lastAction: lastAction.get(cloudId) ?? null,
           pendingJiraUpdates: d.outbox.pending(cloudId).filter((o) => o.issueKey === issueKey).length,
+          ...(d.mcp ? { codingAgents: d.mcp.pairedOn(cloudId) } : {}),
         });
+      }
+
+      // A person pairs a coding agent's MCP session with this site, or ends all of them.
+      if (path === '/panel/pair' || path === '/panel/unpair') {
+        const { claims, cloudId } = await authed(req, path);
+        if (!d.mcp) return send(res, 404, { error: 'not found' });
+        if (path === '/panel/unpair') return send(res, 200, { ok: true, ended: d.mcp.unpairSite(cloudId) });
+        const { code } = await readJson<{ code?: string }>(req);
+        if (typeof code !== 'string' || code.length > 20) return send(res, 400, { error: 'Enter the code the coding agent showed.' });
+        const r = d.mcp.approve(code, cloudId, claims.principal);
+        return r.ok ? send(res, 200, { ok: true, codingAgents: d.mcp.pairedOn(cloudId) }) : send(res, 400, { error: r.error });
       }
 
       if (path === '/panel/act') {

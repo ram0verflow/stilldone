@@ -20,6 +20,43 @@ modules:
           jsonRpcTransport:
             endpoint: a2a-json-rpc-endpoint
 
+    # The team: three specialists, each its own agent (and app user) in Jira.
+    # They share Still Done's checks but each owns part of them, so several can
+    # watch the work under one Initiative at once and roll up to it.
+    - key: still-done-pm
+      name: Still Done · PM
+      description: Watches delivery. Keeps an Epic or Initiative done only while the work under it stays done, with no open bugs against it.
+      icon: resource:agent-resources;icons/still-done.svg
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-pm-endpoint
+    - key: still-done-sre
+      name: Still Done · SRE
+      description: Watches running systems. Keeps database upgrades, response time budgets and backup restores true after Done.
+      icon: resource:agent-resources;icons/still-done.svg
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-sre-endpoint
+    - key: still-done-qa
+      name: Still Done · QA
+      description: Watches behaviour. Keeps routes answering, data from being lost and pages showing the right text after Done.
+      icon: resource:agent-resources;icons/still-done.svg
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-qa-endpoint
+
   # The contract, its evidence timeline and the judge's break-it menu.
   jira:issuePanel:
     - key: still-done-panel
@@ -163,6 +200,33 @@ modules:
       remote: still-done-remote
       route:
         path: /a2a/json-rpc
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+    - key: a2a-pm-endpoint
+      remote: still-done-remote
+      route:
+        path: /a2a/pm
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+    - key: a2a-sre-endpoint
+      remote: still-done-remote
+      route:
+        path: /a2a/sre
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+    - key: a2a-qa-endpoint
+      remote: still-done-remote
+      route:
+        path: /a2a/qa
       auth:
         appSystemToken:
           enabled: true

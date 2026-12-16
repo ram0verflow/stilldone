@@ -2,7 +2,7 @@
 // menu and (under gVisor) a console for their own sandbox. The server takes
 // the work item from the signed Forge token, not from what we send.
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Box, Button, CodeBlock, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Strong, Text, TextArea } from '@forge/react';
+import ForgeReconciler, { Box, Button, CodeBlock, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Strong, Text, TextArea, Textfield } from '@forge/react';
 import { invokeRemote } from '@forge/bridge';
 
 const call = async (path, body = {}) => {
@@ -14,6 +14,7 @@ const call = async (path, body = {}) => {
 const tone = { holding: 'success', broken: 'removed', suspect: 'moved', repairing: 'inprogress', not_yet: 'new', unverified: 'default' };
 const label = { holding: 'holds', broken: 'broken', suspect: 'checking again', repairing: 'repairing', not_yet: 'not true yet', unverified: 'not checked yet' };
 const kind = { verified: 'verified', measured: 'measured', attested: 'attested (sign-off)' };
+const watcher = { pm: 'Still Done · PM', sre: 'Still Done · SRE', qa: 'Still Done · QA' };
 
 /** The sandbox actions, grouped so each "break" sits next to its "fix". */
 const GROUPS = [
@@ -47,6 +48,7 @@ function Contract({ contract, status, history }) {
         <Lozenge appearance={tone[state] ?? 'default'} isBold>{label[state] ?? state}</Lozenge>
         <Lozenge>{kind[contract.type] ?? contract.type}</Lozenge>
       </Inline>
+      {contract.role && <Text size="small" color="color.text.subtle">Watched by {watcher[contract.role] ?? 'Still Done'}</Text>}
       {status?.inconclusive && (
         <SectionMessage appearance="warning"><Text>The sandbox couldn't be checked just now, so nothing changes until it can.</Text></SectionMessage>
       )}
@@ -86,6 +88,45 @@ function Console() {
         <Button spacing="compact" onClick={() => run('shell')}>Run shell</Button>
       </Inline>
       {out && <CodeBlock text={out} language="text" />}
+    </Stack>
+  );
+}
+
+/** Pairs a coding agent (Claude Code, over MCP) with this site, using the code it shows. No keys. */
+function CodingAgent({ paired, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [msg, setMsg] = useState();
+  const [busy, setBusy] = useState(false);
+  const pair = async () => {
+    setBusy(true);
+    try { await call('/panel/pair', { code }); setMsg({ appearance: 'success', text: 'Connected. The coding agent can now see what is broken on this site and work in its sandbox. Only Still Done\'s own checks close a work item.' }); onChange(); }
+    catch (e) { setMsg({ appearance: 'error', text: String(e.message ?? e) }); }
+    setBusy(false);
+  };
+  const unpair = async () => {
+    setBusy(true);
+    try { await call('/panel/unpair'); setMsg({ appearance: 'information', text: 'Disconnected every coding agent from this site.' }); onChange(); }
+    catch (e) { setMsg({ appearance: 'error', text: String(e.message ?? e) }); }
+    setBusy(false);
+  };
+  return (
+    <Stack space="space.100">
+      <Inline space="space.100" alignBlock="center" spread="space-between">
+        <Heading size="xsmall">Coding agent{paired ? ` (${paired} connected)` : ''}</Heading>
+        <Button spacing="compact" appearance="subtle" onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Connect a coding agent'}</Button>
+      </Inline>
+      {open && (
+        <Stack space="space.100">
+          <Text size="small">Add Still Done to Claude Code (or any MCP client) at https://16-4-107-130.sslip.io/mcp, ask it to pair, and enter the code it shows here.</Text>
+          <Inline space="space.100" alignBlock="center">
+            <Textfield onChange={(e) => setCode(e.target.value)} placeholder="ABC-123" />
+            <LoadingButton spacing="compact" appearance="primary" isLoading={busy} onClick={pair}>Pair</LoadingButton>
+            {paired > 0 && <Button spacing="compact" appearance="subtle" isDisabled={busy} onClick={unpair}>Disconnect all</Button>}
+          </Inline>
+          {msg && <SectionMessage appearance={msg.appearance}><Text>{msg.text}</Text></SectionMessage>}
+        </Stack>
+      )}
     </Stack>
   );
 }
@@ -210,6 +251,7 @@ function App() {
           {data.console && <Console />}
         </Stack>
       )}
+      {data.codingAgents !== undefined && <CodingAgent paired={data.codingAgents} onChange={load} />}
     </Stack>
   );
 }

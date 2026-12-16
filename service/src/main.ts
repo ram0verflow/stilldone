@@ -23,6 +23,7 @@ import { JiraClient } from './jira/client.js';
 import { jiraView, SystemTokens } from './jira/view.js';
 import { TargetUnavailable, type TargetResolver } from './contract/runners.js';
 import { createServer } from './server.js';
+import { McpBridge } from './mcp/bridge.js';
 import { InstallationStore, sandboxUsage } from './tenants.js';
 
 const appId = process.env.FORGE_APP_ID;
@@ -118,7 +119,26 @@ const rovoFacts = async (siteId: string): Promise<SandboxFacts> => {
   }
 };
 
+const sandboxApi = {
+  actions: ACTIONS as Record<string, string>,
+  consoleEnabled: sandboxes.consoleEnabled,
+  act: async (cloudId: string, action: string) => {
+    await sandboxes.ensure(cloudId);
+    const done = await sandboxes.act(cloudId, action as ActionName);
+    recheck(cloudId);
+    return done;
+  },
+  console: async (cloudId: string, kind: 'sql' | 'shell', input: string, service: 'db' | 'app') => {
+    await sandboxes.ensure(cloudId);
+    const out = await sandboxes.console(cloudId, kind, input, service);
+    recheck(cloudId);
+    return out;
+  },
+};
+const mcp = new McpBridge({ contracts, checkContract: (id) => reconciler.check(id), sandbox: sandboxApi, facts, log: (l) => console.log(l) });
+
 const server = createServer({
+  mcp,
   agent, installs, contracts, outbox, tasks,
   rovo: new RovoActions({ contracts, reconciler, facts: rovoFacts }),
   tokens,
@@ -131,22 +151,7 @@ const server = createServer({
   },
   onUninstall: (cloudId) => sandboxes.remove(cloudId),
   checkContract: (id) => reconciler.check(id),
-  sandbox: {
-    actions: ACTIONS,
-    consoleEnabled: sandboxes.consoleEnabled,
-    act: async (cloudId, action) => {
-      await sandboxes.ensure(cloudId);
-      const done = await sandboxes.act(cloudId, action as ActionName);
-      recheck(cloudId);
-      return done;
-    },
-    console: async (cloudId, kind, input, service) => {
-      await sandboxes.ensure(cloudId);
-      const out = await sandboxes.console(cloudId, kind, input, service);
-      recheck(cloudId);
-      return out;
-    },
-  },
+  sandbox: sandboxApi,
 });
 
 // A reaped sandbox is gone for good, so its contracts stop being checked

@@ -1,3 +1,4 @@
+import { isRole, type Role } from '../agent/roles.js';
 import { randomUUID } from 'node:crypto';
 import { dbOf, type Db } from '../db.js';
 import { TERMINAL, type A2ATask, type TaskState } from './types.js';
@@ -27,6 +28,8 @@ export interface ContextRecord {
   issueKey?: string;
   summary?: string;
   description?: string;
+  /** Which teammate the conversation is with; none for the generalist. */
+  role?: Role;
   createdAt: string;
 }
 
@@ -63,25 +66,29 @@ export class TaskStore {
         body TEXT NOT NULL
       );
     `);
+    // Added with the specialist agents; older databases get the column here.
+    const cols = this.db.prepare('PRAGMA table_info(contexts)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'role')) this.db.exec('ALTER TABLE contexts ADD COLUMN role TEXT');
   }
 
   newContext(c: Omit<ContextRecord, 'id'>): ContextRecord {
     const ctx: ContextRecord = { id: randomUUID(), ...c };
-    this.db.prepare('INSERT INTO contexts (id, site_id, user_account_id, issue_key, summary, description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(ctx.id, ctx.siteId, ctx.userAccountId, ctx.issueKey ?? null, ctx.summary ?? null, ctx.description ?? null, ctx.createdAt);
+    this.db.prepare('INSERT INTO contexts (id, site_id, user_account_id, issue_key, summary, description, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(ctx.id, ctx.siteId, ctx.userAccountId, ctx.issueKey ?? null, ctx.summary ?? null, ctx.description ?? null, ctx.role ?? null, ctx.createdAt);
     return ctx;
   }
 
   /** A context, only for the site it belongs to. */
   context(id: string, siteId: string): ContextRecord | undefined {
     const r = this.db.prepare('SELECT * FROM contexts WHERE id = ? AND site_id = ?').get(id, siteId) as
-      | { id: string; site_id: string; user_account_id: string; issue_key: string | null; summary: string | null; description: string | null; created_at: string }
+      | { id: string; site_id: string; user_account_id: string; issue_key: string | null; summary: string | null; description: string | null; role?: string | null; created_at: string }
       | undefined;
     if (!r) return undefined;
     const c: ContextRecord = { id: r.id, siteId: r.site_id, userAccountId: r.user_account_id, createdAt: r.created_at };
     if (r.issue_key) c.issueKey = r.issue_key;
     if (r.summary) c.summary = r.summary;
     if (r.description) c.description = r.description;
+    if (isRole(r.role)) c.role = r.role;
     return c;
   }
 

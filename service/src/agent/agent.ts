@@ -10,8 +10,9 @@ import type { Contract } from '../contract/types.js';
 import type { Outbox } from '../jira/outbox.js';
 import { TaskStore, type ContextRecord, type TaskRecord } from '../a2a/tasks.js';
 import { dataOf, textOf, type A2AMessage, type A2ATask, type TaskState } from '../a2a/types.js';
-import { build, menu, mentions, probes, renderDraft, type Draft, type Drafter, type Probe, type SandboxFacts } from './drafter.js';
+import { build, handoffLines, menu, mentions, probes, renderDraft, split, type Draft, type Drafter, type Probe, type SandboxFacts } from './drafter.js';
 import { renderEvidence } from './evidence.js';
+import { agentName, ROLES, type Role } from './roles.js';
 
 /**
  * Who is asking, from the verified Forge token, never from the body. Jira's
@@ -20,6 +21,8 @@ import { renderEvidence } from './evidence.js';
 export interface Caller {
   siteId: string;
   principal?: string;
+  /** Which teammate Jira called, from the module key in the token; none for the generalist. */
+  role?: Role;
 }
 
 export interface AgentOptions {
@@ -44,6 +47,8 @@ export interface Pending {
   outcome: string;
   probes: Probe[];
   intervalSec: number;
+  /** Checks the work item asks for that another teammate owns. */
+  handoff?: Draft['handoff'];
 }
 
 const APPROVE = new Set(['approve', 'approved', 'yes', 'y', 'ok', 'okay', 'lgtm', 'go', 'go ahead', 'ship it', 'sounds good', '👍']);
@@ -68,7 +73,8 @@ export class StillDoneAgent {
   async sendMessage(msg: A2AMessage, caller: Caller): Promise<A2ATask> {
     if (msg.contextId) {
       const ctx = this.o.tasks.context(msg.contextId, caller.siteId);
-      if (!ctx || (caller.principal && caller.principal !== ctx.userAccountId)) {
+      // A conversation belongs to the teammate it started with.
+      if (!ctx || (caller.principal && caller.principal !== ctx.userAccountId) || ctx.role !== caller.role) {
         // Never mint a new context for a message that names one.
         return this.save(caller.siteId, { id: randomUUID(), contextId: msg.contextId }, 'TASK_STATE_COMPLETED',
           "I don't have this conversation any more. Assign the work item to Still Done again to start over.");
@@ -82,12 +88,12 @@ export class StillDoneAgent {
     const issue = data?.issue;
     const user = caller.principal ?? data?.userAccountId ?? 'unknown';
     if (!issue) {
-      const ctx = this.o.tasks.newContext({ siteId: caller.siteId, userAccountId: user, createdAt: this.now() });
+      const ctx = this.o.tasks.newContext({ siteId: caller.siteId, userAccountId: user, createdAt: this.now(), ...(caller.role ? { role: caller.role } : {}) });
       return this.save(caller.siteId, { id: randomUUID(), contextId: ctx.id }, 'TASK_STATE_COMPLETED',
         'Assign me a Jira work item and I will turn it into an outcome contract: checks that prove the work is done, re-run after Done so the work item reopens itself if the outcome stops being true.');
     }
     const ctx = this.o.tasks.newContext({
-      siteId: caller.siteId, userAccountId: user, issueKey: issue.fields.key, createdAt: this.now(),
+      siteId: caller.siteId, userAccountId: user, issueKey: issue.fields.key, createdAt: this.now(), ...(caller.role ? { role: caller.role } : {}),
       summary: issue.fields.summary ?? issue.fields.key,
       ...(issue.fields.description ? { description: issue.fields.description } : {}),
     });
@@ -119,11 +125,11 @@ export class StillDoneAgent {
     const evidence = renderEvidence(c, e.verdict);
     if (e.type === 'became_true') {
       this.o.outbox.add(c.siteId, c.issueKey, 'close',
-        [`Still Done: the outcome is true now, so ${c.issueKey} is done, with receipts.`, `Outcome: ${c.outcome}`, '', evidence].join('\n'));
+        [`${agentName(c.role)}: the outcome is true now, so ${c.issueKey} is done, with receipts.`, `Outcome: ${c.outcome}`, '', evidence].join('\n'));
     } else if (e.type === 'broke') {
       const expired = c.checks.some((x) => x.kind === 'attestation' && e.failing.includes(x.id));
       this.o.outbox.add(c.siteId, c.issueKey, 'reopen', [
-        `Still Done: this outcome stopped being true at ${when(e.verdict.at)}.`, `Outcome: ${c.outcome}`, '', evidence, '',
+        `${agentName(c.role)}: this outcome stopped being true at ${when(e.verdict.at)}.`, `Outcome: ${c.outcome}`, '', evidence, '',
         expired
           ? 'The sign-off expired. Assign the work item to Still Done again to confirm it, or say how it could be checked automatically.'
           : 'Automatic repair is not set up, so a person needs to fix this. I will close it again as soon as the outcome holds.',
@@ -133,7 +139,7 @@ export class StillDoneAgent {
         [
           // Say when it broke: a short break can be fixed before its reopen
           // goes out, and then this is the first the reader hears of it.
-          `Still Done: the outcome holds again. It stopped being true at ${when(new Date(Date.parse(e.verdict.at) - e.brokenForSec * 1000).toISOString())} and was broken for ${humanSec(e.brokenForSec)}.`,
+          `${agentName(c.role)}: the outcome holds again. It stopped being true at ${when(new Date(Date.parse(e.verdict.at) - e.brokenForSec * 1000).toISOString())} and was broken for ${humanSec(e.brokenForSec)}.`,
           `Outcome: ${c.outcome}`, '', evidence].join('\n'));
     }
   }
@@ -165,11 +171,12 @@ export class StillDoneAgent {
       await this.o.prepare(ctx.siteId);
       const facts = await this.o.facts(ctx.siteId);
       const item = await this.o.workItem?.(ctx.siteId, ctx.issueKey).catch(() => undefined);
-      const input = { siteId: ctx.siteId, issueKey: ctx.issueKey, summary: ctx.summary ?? ctx.issueKey, ...(ctx.description ? { description: ctx.description } : {}), ...item };
+      const input = { siteId: ctx.siteId, issueKey: ctx.issueKey, summary: ctx.summary ?? ctx.issueKey, ...(ctx.description ? { description: ctx.description } : {}), ...item, ...(ctx.role ? { role: ctx.role } : {}) };
       const draft = await this.o.drafter.draft(input, facts);
       const pending: Pending = {
         issueKey: ctx.issueKey, outcome: draft.outcome, intervalSec: draft.intervalSec,
         probes: draft.checks.map((check, i) => ({ check, why: draft.why[i] ?? '' })),
+        ...(draft.handoff?.length ? { handoff: draft.handoff } : {}),
       };
       this.ask(ctx, task, pending, facts);
     } catch (e) {
@@ -181,11 +188,11 @@ export class StillDoneAgent {
   private ask(ctx: ContextRecord, task: { id: string; contextId: string }, p: Pending, facts: SandboxFacts, notes: string[] = []): void {
     this.o.tasks.setPending(task.id, p);
     if (!p.probes.length) {
-      this.save(ctx.siteId, task, 'TASK_STATE_INPUT_REQUIRED', [
-        ...notes, ...(notes.length ? [''] : []),
-        `I couldn't find anything in ${p.issueKey} that this site's sandbox can check automatically. What should "done" mean? I can check:`,
-        ...menu(facts),
-      ].join('\n'), p.issueKey);
+      const lines = ctx.role
+        ? [`Nothing in ${p.issueKey} is mine to watch. As ${ROLES[ctx.role].name} I watch ${ROLES[ctx.role].watches}.`, ...handoffLines(p.handoff).slice(1),
+          '', 'Tell me what "done" should mean in those terms, or assign the work item to the teammate named above.']
+        : [`I couldn't find anything in ${p.issueKey} that this site's sandbox can check automatically. What should "done" mean? I can check:`, ...menu(facts)];
+      this.save(ctx.siteId, task, 'TASK_STATE_INPUT_REQUIRED', [...notes, ...(notes.length ? [''] : []), ...lines].join('\n'), p.issueKey);
       return;
     }
     this.save(ctx.siteId, task, 'TASK_STATE_INPUT_REQUIRED', renderDraft(p.issueKey, toDraft(p), notes), p.issueKey);
@@ -209,7 +216,7 @@ export class StillDoneAgent {
       return this.approve(ctx, r.task, p);
     }
     const facts = await this.o.facts(ctx.siteId);
-    const edit = applyEdit(p, text, facts);
+    const edit = applyEdit(p, text, facts, ctx.role);
     this.ask(ctx, r.task, edit.pending, facts, [edit.note]);
     return this.o.tasks.get(r.task.id, ctx.siteId)!.task;
   }
@@ -228,6 +235,7 @@ export class StillDoneAgent {
       // Approving an attested contract is the sign-off: it holds until it expires.
       checks: draft.checks.map((c) => (c.kind === 'attestation' && !c.signedAt ? { ...c, signedBy: ctx.userAccountId, signedAt: now } : c)),
       intervalSec: draft.intervalSec, approvedBy: ctx.userAccountId, version: 1, createdAt: now,
+      ...(ctx.role ? { role: ctx.role } : {}),
     };
     const working = tx(this.o.contracts.db, () => {
       this.o.contracts.save(contract);
@@ -294,7 +302,7 @@ export class StillDoneAgent {
 }
 
 function toDraft(p: Pending): Draft {
-  return build(p.outcome, p.probes, p.intervalSec);
+  return { ...build(p.outcome, p.probes, p.intervalSec), ...(p.handoff?.length ? { handoff: p.handoff } : {}) };
 }
 
 /**
@@ -302,7 +310,7 @@ function toDraft(p: Pending): Draft {
  * description of what else to (not) check. Returns the new draft and a note
  * saying what changed, or that nothing did.
  */
-export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pending: Pending; note: string } {
+export function applyEdit(p: Pending, text: string, facts: SandboxFacts, role?: Role): { pending: Pending; note: string } {
   const t = text.trim();
   const remove = /^(?:remove|drop|delete)\s+((?:#?\d+\s*(?:,|and)?\s*)+)$/i.exec(t);
   if (remove) {
@@ -322,7 +330,11 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   if (/^(?:sign[\s-]?off|attest(?:ed)?|a person (?:signs off|confirms))$/i.test(t)) {
     return { pending: { ...p, probes: [probes.signOff()] }, note: 'A person signs off on this one; the sign-off expires after 30 days.' };
   }
-  const m = mentions(t, facts, { issueKey: p.issueKey });
+  const all = mentions(t, facts, { issueKey: p.issueKey });
+  // A teammate only adds checks it owns, and says whose the others are.
+  const mine = role ? split(role, all.wanted) : { own: all.wanted, handoff: [] };
+  const m = { ...all, wanted: mine.own };
+  const passOn = handoffLines(mine.handoff).slice(1).join(' ');
   let next = p.probes.filter((x) => !m.unwanted.includes(x.check.id));
   const removedTitles = p.probes.filter((x) => m.unwanted.includes(x.check.id)).map((x) => `"${x.check.title}"`);
   const removed = p.probes.length - next.length;
@@ -350,7 +362,7 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   next = next.map((x) => changed.find((c) => c.check.id === x.check.id) ?? x);
   const added = m.wanted.filter((w) => !next.some((x) => x.check.id === w.check.id));
   next = [...next.filter((x) => x.check.kind !== 'attestation' || !added.length), ...added];
-  const refusedNote = m.refused?.length ? `I won't check ${m.refused.join('; ')}.` : '';
+  const refusedNote = [m.refused?.length ? `I won't check ${m.refused.join('; ')}.` : '', passOn].filter(Boolean).join(' ');
   if (!removed && !added.length && !changed.length) {
     return { pending: p, note: refusedNote || `I didn't understand that as a change. ${HELP}` };
   }

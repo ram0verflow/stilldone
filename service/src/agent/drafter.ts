@@ -10,6 +10,7 @@
 // instead of guessing. No AI: the same ticket always gets the same draft.
 import { publicUrl } from '../contract/public.js';
 import type { Check, Contract, DoneType } from '../contract/types.js';
+import { ownerOf, ROLES, type Role } from './roles.js';
 
 export interface DraftInput {
   siteId: string;
@@ -20,6 +21,8 @@ export interface DraftInput {
   issueType?: string;
   /** How many child work items it has, when known. */
   childCount?: number;
+  /** The teammate drafting it; none for the generalist. */
+  role?: Role;
 }
 
 /** What the site's sandbox has right now, read before drafting. */
@@ -46,6 +49,8 @@ export interface WorkItemFacts {
 export type Draft = Pick<Contract, 'outcome' | 'type' | 'checks' | 'intervalSec'> & {
   /** Plain-words reasons, one per check. */
   why: string[];
+  /** Checks the work item asks for that another teammate owns. */
+  handoff?: { role: Role; title: string }[];
 };
 
 export interface Drafter {
@@ -243,8 +248,20 @@ export class CatalogueDrafter implements Drafter {
   async draft(input: DraftInput, facts: SandboxFacts): Promise<Draft> {
     const text = [input.summary, input.description ?? ''].join('\n');
     const { wanted } = mentions(text, facts, { issueKey: input.issueKey, ...(input.issueType ? { issueType: input.issueType } : {}), ...(input.childCount !== undefined ? { childCount: input.childCount } : {}) });
-    return build(input.summary.trim() || input.issueKey, wanted);
+    const outcome = input.summary.trim() || input.issueKey;
+    if (!input.role) return build(outcome, wanted);
+    const { own, handoff } = split(input.role, wanted);
+    return { ...build(outcome, own, ROLES[input.role].intervalSec), ...(handoff.length ? { handoff } : {}) };
   }
+}
+
+/** A specialist's share of the probes, and the rest named with the teammate who owns each. */
+export function split(role: Role, ps: Probe[]): { own: Probe[]; handoff: { role: Role; title: string }[] } {
+  const own = ps.filter((p) => ROLES[role].owns(p.check));
+  const handoff = ps.filter((p) => !ROLES[role].owns(p.check))
+    .map((p) => ({ role: ownerOf(p.check) ?? role, title: p.check.title }))
+    .filter((h) => h.role !== role);
+  return { own, handoff };
 }
 
 /** A draft from a list of probes; none means "ask", which the agent handles. */
@@ -292,6 +309,7 @@ export function postgresTarget(text: string): number | undefined {
 
 /** The draft in plain words, as shown to the person in Jira. */
 export function renderDraft(issueKey: string, d: Draft, notes: string[] = []): string {
+  const passOn = handoffLines(d.handoff);
   const kind = { verified: 'Verified (checked automatically)', measured: 'Measured (threshold over time)', attested: 'Attested (a person signs off)' }[d.type];
   const every = d.intervalSec >= 3600 ? `${d.intervalSec / 3600} h` : d.intervalSec >= 60 ? `${d.intervalSec / 60} min` : `${d.intervalSec} s`;
   return [
@@ -304,6 +322,15 @@ export function renderDraft(issueKey: string, d: Draft, notes: string[] = []): s
     ...d.checks.map((c, i) => `${i + 1}. ${c.title}. ${d.why[i] ?? ''}`.trim()),
     '',
     `I'll re-check every ${every} after Done, and reopen ${issueKey} with evidence if it stops being true.`,
+    ...passOn,
     'Reply "approve" to start. To change it: "remove 2", "every 5 min", or say what else to check.',
   ].join('\n');
+}
+
+/** Tells the person which teammate to add for the checks this agent doesn't own. */
+export function handoffLines(h: Draft['handoff']): string[] {
+  if (!h?.length) return [];
+  const by = new Map<Role, string[]>();
+  for (const x of h) by.set(x.role, [...(by.get(x.role) ?? []), x.title]);
+  return ['', ...[...by].map(([r, titles]) => `Not mine to watch: ${titles.map((t) => `"${t}"`).join(', ')}. That's ${ROLES[r].name}'s job; assign a sub-task to it.`)];
 }

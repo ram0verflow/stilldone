@@ -94,6 +94,8 @@ export interface Contract {
   /** How often the reconciler re-checks, in seconds. */
   intervalSec: number;
   approvedBy?: string;
+  /** The teammate that watches it; none for the generalist. */
+  role?: 'pm' | 'sre' | 'qa';
   version: number;
   createdAt: string;
 }
