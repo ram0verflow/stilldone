@@ -128,6 +128,8 @@ It prints a code; enter it in the same **Connect a coding agent** box. From then
 
 ## Good to know
 
+- **The agents don't show up in Assignee?** Rovo isn't on for that site (there is no **Ask Rovo** button at the top). Turn it on in Atlassian Administration → Rovo, wait a minute, and reload: Still Done, Still Done · SRE, · QA, · PM and Ask Still Done then appear. Everything else (the project page, the panel, the sandbox) works without Rovo; assigning work to agents doesn't.
+
 - **Timing:** checks run every minute by default, a few seconds after a failure to confirm it. Jira updates usually land within a minute.
 - **Please don't uninstall and reinstall during the test.** Uninstalling deletes everything Still Done holds for your site, and reinstalling gives the agent a new identity, so earlier assignments show as "(Deactivated)".
 - **Sandbox lifetime:** an unused practice system is removed after 72 hours. It starts again when you next use Still Done, with fresh data.
