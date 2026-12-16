@@ -8,8 +8,10 @@ db="restore_orders_$$"
 createdb -U postgres "$db"
 trap 'dropdb -U postgres --if-exists "$db"' EXIT
 pg_restore -U postgres -d "$db" --no-owner -t orders "$dir/latest.dump" >/dev/null
-if [ "$(psql -U postgres -d shop -tAc "select to_regclass('public.orders') is null")" = t ]; then
-  pg_dump -U postgres -d "$db" -t orders --schema-only --no-owner | psql -U postgres -d shop -q -v ON_ERROR_STOP=1
+# The table and its id sequence come back together, or a half-restored table is rebuilt.
+if [ "$(psql -U postgres -d shop -tAc "select to_regclass('public.orders') is null or to_regclass('public.orders_id_seq') is null")" = t ]; then
+  psql -U postgres -d shop -q -v ON_ERROR_STOP=1 -c 'DROP TABLE IF EXISTS orders CASCADE' -c 'DROP SEQUENCE IF EXISTS orders_id_seq CASCADE'
+  pg_dump -U postgres -d "$db" -t orders -t orders_id_seq --schema-only --no-owner | psql -U postgres -d shop -q -v ON_ERROR_STOP=1
   psql -U postgres -d shop -q -v ON_ERROR_STOP=1 -c 'ALTER TABLE orders OWNER TO app' -c 'ALTER SEQUENCE orders_id_seq OWNER TO app'
 fi
 before=$(psql -U postgres -d shop -tAc 'select count(*) from orders')
