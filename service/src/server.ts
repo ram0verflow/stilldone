@@ -163,10 +163,12 @@ export function createServer(d: ServerDeps): http.Server {
     const shape = `${path} ${who.type}:${who.key} principal=${claims.principal ? 'yes' : 'no'} systemToken=${req.headers['x-forge-oauth-system'] ? 'yes' : 'no'} userToken=${req.headers['x-forge-oauth-user'] ? 'yes' : 'no'}`;
     if (!seenModules.has(shape)) { seenModules.add(shape); log(`first call: ${shape}`); }
     // The token is proof of installation, so a missed install event can't lock a site out.
-    if (!d.installs.isActive(cloudId)) {
+    // An uninstall must not re-register the site or wake its sandbox just before both are removed.
+    const leaving = path === '/atlassian/uninstall';
+    if (!leaving && !d.installs.isActive(cloudId)) {
       d.installs.upsert({ cloudId, installationId: claims.app.installationId, installedAt: clock().toISOString() });
     }
-    d.onActivity?.(cloudId);
+    if (!leaving) d.onActivity?.(cloudId);
     const system = req.headers['x-forge-oauth-system'];
     if (typeof system === 'string' && system) {
       d.tokens?.put(cloudId, system);

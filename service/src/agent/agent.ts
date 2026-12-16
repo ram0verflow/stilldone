@@ -329,14 +329,24 @@ export function applyEdit(p: Pending, text: string, facts: SandboxFacts): { pend
   // A new time budget or expected text for a check that's already there replaces it in place
   // ("/health within 500 ms" when it said 300). A bare mention doesn't, so it can't drop a budget.
   const sameKind = (x: Probe['check'], w: Probe['check']) => x.id === w.id && (w.kind === 'http' || w.kind === 'url');
-  const changed = m.wanted.filter((w) => {
+  // Only what the reply actually says changes: a new budget keeps the expected text, and a
+  // status changes only when the reply names one.
+  const saidStatus = /\b[1-5]\d\d\b/.test(t.replace(/https?:\/\/\S+/g, ''));
+  type Tunable = { maxLatencyMs?: number; bodyIncludes?: string; expectStatus?: number };
+  const changed: Probe[] = [];
+  for (const w of m.wanted) {
     const old = next.find((x) => sameKind(x.check, w.check));
-    if (!old || (w.check.kind !== 'http' && w.check.kind !== 'url')) return false;
-    const o = old.check as { maxLatencyMs?: number; bodyIncludes?: string; expectStatus?: number };
-    const n = w.check as typeof o;
-    return (n.maxLatencyMs !== undefined && n.maxLatencyMs !== o.maxLatencyMs)
-      || (n.bodyIncludes !== undefined && n.bodyIncludes !== o.bodyIncludes);
-  });
+    if (!old || (w.check.kind !== 'http' && w.check.kind !== 'url')) continue;
+    const o = old.check as Tunable; const n = w.check as Tunable;
+    const max = n.maxLatencyMs ?? o.maxLatencyMs;
+    const body = n.bodyIncludes ?? o.bodyIncludes;
+    const status = saidStatus ? n.expectStatus : o.expectStatus;
+    if (max === o.maxLatencyMs && body === o.bodyIncludes && status === o.expectStatus) continue;
+    const merged = old.check.kind === 'url'
+      ? probes.url(old.check.url, max, { ...(status ? { status } : {}), ...(body ? { contains: body } : {}) })
+      : probes.route((old.check as { path: string }).path, max);
+    changed.push(merged);
+  }
   next = next.map((x) => changed.find((c) => c.check.id === x.check.id) ?? x);
   const added = m.wanted.filter((w) => !next.some((x) => x.check.id === w.check.id));
   next = [...next.filter((x) => x.check.kind !== 'attestation' || !added.length), ...added];

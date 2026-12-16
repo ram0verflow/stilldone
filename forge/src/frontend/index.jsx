@@ -165,7 +165,8 @@ function App() {
 
   const SANDBOX_KINDS = ['http', 'sql', 'exec'];
   const usesSandbox = data.contracts.some((x) => x.contract.checks.some((c) => SANDBOX_KINDS.includes(c.kind)));
-  const showSandbox = sandboxOpen ?? (usesSandbox || !!data.running || !!busy);
+  // "Check now" isn't a sandbox action, so it doesn't open the sandbox.
+  const showSandbox = sandboxOpen ?? (usesSandbox || !!data.running || (!!busy && busy !== 'check'));
   const known = new Set(GROUPS.flatMap(([, keys]) => keys));
   const groups = [...GROUPS, ['Other', Object.keys(data.actions).filter((k) => !known.has(k))]]
     .map(([title, keys]) => [title, keys.filter((k) => data.actions[k])])

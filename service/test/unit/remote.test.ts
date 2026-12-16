@@ -100,6 +100,7 @@ const consoled: [string, string, string, string][] = [];
 const uninstalled: string[] = [];
 const logs: string[] = [];
 const checked: string[] = [];
+const activity: string[] = [];
 
 before(async () => {
   app = await fakeApp();
@@ -123,6 +124,7 @@ before(async () => {
     actWaitMs: 200,
     rovo: new RovoActions({ contracts, reconciler, facts: async () => SHOP_FACTS }),
     checkContract: (id) => { checked.push(id); return reconciler.check(id); },
+    onActivity: (c) => { activity.push(c); },
     jiraAsUser: (_cloudId, token) => fakeReader(token),
     sandbox: {
       actions: { 'stop-app': 'Stop the app', 'upgrade-db': 'Upgrade the database' },
@@ -314,9 +316,11 @@ test('install events must match the token\'s site; uninstall forgets the site', 
   assert.equal((await installed(`ari:cloud:jira::site/${SITE}`)).status, 200);
   const tickNoToken = await fetch(`${base}/atlassian/tick`, { method: 'POST', headers: { authorization: fit({ module: 'outbox-tick' }) } });
   assert.equal(tickNoToken.status, 400);
+  activity.length = 0;
   const un = await fetch(`${base}/atlassian/uninstall`, { method: 'POST', headers: { authorization: fit({ module: 'uninstall-trigger' }) }, body: '{}' });
   assert.equal(un.status, 200);
   assert.deepEqual(uninstalled, [SITE]);
+  assert.deepEqual(activity, [], 'an uninstall does not wake the sandbox it is about to remove');
   assert.equal(contracts.bySite(SITE).length, 0);
   assert.equal(outbox.pending(SITE).length, 0);
 });

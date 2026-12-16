@@ -114,3 +114,17 @@ test('a new time budget for a check already in the draft changes it in place', (
   const c2 = same.pending.probes[0]!.check;
   assert.equal(c2.kind === 'http' && c2.maxLatencyMs, 500);
 });
+
+test('editing one part of an address check keeps the others, and a status changes only when named', () => {
+  const start = applyEdit({ issueKey: 'K-1', outcome: 'x', intervalSec: 60, probes: [] }, 'https://shop.example.com/ answers within 1500 ms and shows "Winter sale"', SHOP_FACTS);
+  const faster = applyEdit(start.pending, 'https://shop.example.com/ within 800 ms', SHOP_FACTS);
+  const c = faster.pending.probes[0]!.check;
+  assert.equal(c.kind === 'url' && c.maxLatencyMs, 800);
+  assert.equal(c.kind === 'url' && c.bodyIncludes, 'Winter sale', 'the expected text is kept');
+  assert.equal(c.kind === 'url' && c.expectStatus, 200);
+  assert.match(c.title, /answers 200 within 800 ms and shows "Winter sale"/);
+  const gone = applyEdit(faster.pending, 'https://shop.example.com/ answers 404', SHOP_FACTS);
+  const g = gone.pending.probes[0]!.check;
+  assert.equal(g.kind === 'url' && g.expectStatus, 404);
+  assert.equal(g.kind === 'url' && g.maxLatencyMs, 800);
+});
