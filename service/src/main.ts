@@ -6,7 +6,7 @@
 //   MAX_SANDBOXES   how many judge sandboxes may exist at once, default 20
 // The service needs a Docker daemon on the same host: sandboxes are reached by
 // their container IPs on per-site internal networks.
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { StillDoneAgent } from './agent/agent.js';
 import { CatalogueDrafter, type SandboxFacts } from './agent/drafter.js';
@@ -44,7 +44,8 @@ const binDir = join(dir, 'sandbox-bin');
 mkdirSync(binDir, { recursive: true });
 for (const f of readdirSync(BIN_DIR)) {
   copyFileSync(join(BIN_DIR, f), join(binDir, f));
-  chmodSync(join(binDir, f), statSync(join(BIN_DIR, f)).mode & 0o777);
+  // Scripts run inside the sandbox; their mode must not depend on how the code got here (git, a copy, a Mac).
+  chmodSync(join(binDir, f), f.endsWith('.sql') ? 0o644 : 0o755);
 }
 const sandboxes = new SandboxManager({ lastUsed: sandboxUsage(db), binDir });
 
