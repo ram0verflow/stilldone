@@ -51,6 +51,9 @@ export const MCP_LIMITS = {
   unpairedMs: 15 * 60_000,
   idleMs: 12 * 60 * 60_000,
   codeMs: 10 * 60_000,
+  /** Wrong codes a site may enter per window before it has to wait. */
+  failedPairs: 10,
+  failedWindowMs: 10 * 60_000,
 } as const;
 
 const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -66,6 +69,7 @@ const STATE_WORDS: Record<string, string> = {
 export class McpBridge {
   private sessions = new Map<string, Session>();
   private codes = new Map<string, string>();
+  private failures = new Map<string, number[]>();
   private now: () => number;
 
   constructor(private o: McpOptions) {
@@ -129,10 +133,20 @@ export class McpBridge {
   /** A person in Jira entered a pairing code in the panel. */
   approve(code: string, siteId: string, accountId?: string): { ok: true } | { ok: false; error: string } {
     this.expire();
+    // Codes are 6 characters from 31 (about 887 million), live 10 minutes and work once;
+    // a site that keeps entering wrong ones is also made to wait.
+    const recent = (this.failures.get(siteId) ?? []).filter((t) => this.now() - t < MCP_LIMITS.failedWindowMs);
+    if (recent.length >= MCP_LIMITS.failedPairs) {
+      this.failures.set(siteId, recent);
+      return { ok: false, error: 'Too many wrong codes. Wait a few minutes, then ask the coding agent for a new one.' };
+    }
     const norm = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const id = this.codes.get(norm);
     const s = id ? this.sessions.get(id) : undefined;
-    if (!s || !s.codeExpires || s.codeExpires < this.now()) return { ok: false, error: 'That code is unknown or expired. Ask the coding agent for a new one.' };
+    if (!s || !s.codeExpires || s.codeExpires < this.now()) {
+      this.failures.set(siteId, [...recent, this.now()]);
+      return { ok: false, error: 'That code is unknown or expired. Ask the coding agent for a new one.' };
+    }
     s.siteId = siteId;
     if (accountId) s.pairedBy = accountId;
     this.codes.delete(norm);

@@ -20,7 +20,7 @@ const watcher = { pm: 'Still Done · PM', sre: 'Still Done · SRE', qa: 'Still D
 const GROUPS = [
   ['Database', ['stop-db', 'start-db', 'pause-db', 'unpause-db', 'read-only-db', 'writable-db', 'upgrade-db']],
   ['App', ['stop-app', 'start-app', 'revoke-app-login', 'restore-app-login']],
-  ['Data and backups', ['drop-orders', 'delete-orders', 'delete-backup', 'take-backup']],
+  ['Data and backups', ['drop-orders', 'delete-orders', 'restore-orders', 'delete-backup', 'take-backup']],
 ];
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;

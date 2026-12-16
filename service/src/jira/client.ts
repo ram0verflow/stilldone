@@ -74,6 +74,38 @@ export class JiraClient {
     return (r?.issues ?? []).map((i) => ({ key: i.key, status: i.fields?.status?.name ?? 'unknown', done: i.fields?.status?.statusCategory?.key === 'done' }));
   }
 
+  /** Whether this token's user can see a project. */
+  async projectVisible(projectKey: string): Promise<boolean> {
+    if (!PROJECT_KEY.test(projectKey)) return false;
+    try { await this.call('GET', `/rest/api/3/project/${encodeURIComponent(projectKey)}`); return true; } catch (e) {
+      if (/HTTP (401|403|404)\b/.test((e as Error).message)) return false;
+      throw e;
+    }
+  }
+
+  /** Work types a project can create, by name. */
+  async issueTypes(projectKey: string): Promise<{ id: string; name: string; subtask: boolean; level?: number }[]> {
+    const r = (await this.call('GET', `/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes?maxResults=50`)) as
+      { issueTypes?: { id: string; name: string; subtask?: boolean; hierarchyLevel?: number }[]; values?: { id: string; name: string; subtask?: boolean; hierarchyLevel?: number }[] } | undefined;
+    return (r?.issueTypes ?? r?.values ?? []).map((t) => ({ id: t.id, name: t.name, subtask: !!t.subtask, ...(t.hierarchyLevel !== undefined ? { level: t.hierarchyLevel } : {}) }));
+  }
+
+  /** Work items in a project that carry a label, oldest first. */
+  async labelled(projectKey: string, label: string): Promise<{ key: string; status: string; done: boolean }[]> {
+    if (!PROJECT_KEY.test(projectKey) || !/^[a-z0-9-]+$/.test(label)) throw new Error('refused project key or label');
+    return this.search(`project = "${projectKey}" AND labels = "${label}" ORDER BY created ASC`);
+  }
+
+  /** Creates a work item; returns its key. */
+  async createIssue(f: { projectKey: string; typeId: string; summary: string; description: string; parentKey?: string; labels?: string[] }): Promise<string> {
+    const r = (await this.call('POST', '/rest/api/3/issue', { fields: {
+      project: { key: f.projectKey }, issuetype: { id: f.typeId }, summary: f.summary, description: adf(f.description),
+      ...(f.parentKey ? { parent: { key: f.parentKey } } : {}), ...(f.labels ? { labels: f.labels } : {}),
+    } })) as { key?: string } | undefined;
+    if (!r?.key) throw new Error('Jira created no work item');
+    return r.key;
+  }
+
   /** Which of these work items this token's user can see. */
   async visible(issueKeys: string[]): Promise<Set<string>> {
     const seen = await Promise.all(issueKeys.slice(0, 50).map(async (k) => ((await this.issue(k)) ? k : undefined)));
@@ -130,6 +162,8 @@ export class JiraClient {
 }
 
 /** Only a work item key ever goes into JQL. */
+export const PROJECT_KEY = /^[A-Z][A-Z0-9_]{0,9}$/;
+
 function safeKey(k: string): string {
   if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(k)) throw new Error(`refused work item key ${JSON.stringify(k.slice(0, 40))}`);
   return k;

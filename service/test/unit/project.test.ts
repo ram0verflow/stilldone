@@ -1,0 +1,68 @@
+// The project page: only what the viewer can see, broken first; the sample tree is made once.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { ContractStore } from '../../src/contract/store.js';
+import type { Contract } from '../../src/contract/types.js';
+import { openDb } from '../../src/db.js';
+import { overview, ProjectNotVisible, seedSample, SAMPLE_LABEL, type ProjectJira } from '../../src/project.js';
+
+function fakeJira(o: { hidden?: string[]; project?: boolean; types?: { id: string; name: string; subtask: boolean; level?: number }[] } = {}) {
+  const made: { summary: string; parentKey?: string; labels?: string[]; typeId: string }[] = [];
+  let n = 100;
+  const jira: ProjectJira = {
+    projectVisible: async () => o.project ?? true,
+    visible: async (keys) => new Set(keys.filter((k) => !(o.hidden ?? []).includes(k))),
+    issueTypes: async () => o.types ?? [{ id: '1', name: 'Epic', subtask: false, level: 1 }, { id: '2', name: 'Task', subtask: false, level: 0 }, { id: '3', name: 'Sub-task', subtask: true, level: -1 }],
+    labelled: async (_p, label) => (label === SAMPLE_LABEL ? made.map((m, i) => ({ key: `K-${100 + i}`, status: 'To Do', done: false })) : []),
+    createIssue: async (f) => { made.push(f); return `K-${n++}`; },
+  };
+  return { jira, made };
+}
+
+function contract(id: string, issueKey: string, extra: Partial<Contract> = {}): Contract {
+  return { id, siteId: 'site-1', issueKey, outcome: `Outcome of ${issueKey}`, type: 'verified', intervalSec: 60, version: 1, createdAt: '2026-12-16T00:00:00Z',
+    checks: [{ id: 'http-health', title: 'App answers /health', kind: 'http', target: 'app', path: '/health', expectStatus: 200 }], ...extra };
+}
+
+test('overview lists only this project, only what the viewer can see, broken first', async () => {
+  const store = new ContractStore(openDb());
+  store.save(contract('a', 'K-1')); store.save(contract('b', 'K-2', { role: 'qa' })); store.save(contract('c', 'K-3'));
+  store.save(contract('d', 'OTHER-1')); store.save({ ...contract('e', 'K-4'), siteId: 'site-2' });
+  // K-2 broke
+  (store as unknown as { db: { prepare(q: string): { run(...a: unknown[]): void } } }).db
+    .prepare("UPDATE status SET state = CASE contract_id WHEN 'b' THEN 'broken' ELSE 'holding' END, failing = CASE contract_id WHEN 'b' THEN '[\"http-health\"]' ELSE '[]' END WHERE contract_id IN ('a', 'b')").run();
+  const { jira } = fakeJira({ hidden: ['K-3'] });
+  const r = await overview(store, 'site-1', 'K', jira);
+  assert.deepEqual(r.rows.map((x) => x.issueKey), ['K-2', 'K-1']);
+  assert.equal(r.rows[0]!.watchedBy, 'Still Done · QA');
+  assert.deepEqual(r.rows[0]!.failing, ['App answers /health']);
+  assert.deepEqual(r.summary, { watched: 2, holding: 1, broken: 1, notYet: 0 });
+});
+
+test('a project the viewer cannot see, or a malformed key, is refused', async () => {
+  const store = new ContractStore(openDb());
+  await assert.rejects(overview(store, 'site-1', 'K', fakeJira({ project: false }).jira), ProjectNotVisible);
+  await assert.rejects(overview(store, 'site-1', 'k" OR 1=1', fakeJira().jira), ProjectNotVisible);
+  await assert.rejects(seedSample('K', fakeJira({ project: false }).jira), ProjectNotVisible);
+});
+
+test('the sample tree is an Epic and three tasks, made once', async () => {
+  const { jira, made } = fakeJira();
+  const first = await seedSample('K', jira);
+  assert.equal(first.created, true);
+  assert.equal(made.length, 4);
+  assert.equal(made[0]!.typeId, '1');
+  assert.ok(made.slice(1).every((m) => m.parentKey === 'K-100' && m.typeId === '2' && m.labels?.includes(SAMPLE_LABEL)));
+  assert.match(first.next.join('\n'), /Still Done · SRE.*\n.*Still Done · QA/);
+  const again = await seedSample('K', jira);
+  assert.equal(again.created, false);
+  assert.equal(made.length, 4, 'nothing new on a second click');
+});
+
+test('without an Epic type the tasks are made on their own', async () => {
+  const { jira, made } = fakeJira({ types: [{ id: '9', name: 'Story', subtask: false, level: 0 }] });
+  const r = await seedSample('K', jira);
+  assert.equal(made.length, 3);
+  assert.ok(made.every((m) => !m.parentKey && m.typeId === '9'));
+  assert.equal(r.keys.length, 3);
+});

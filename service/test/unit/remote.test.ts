@@ -266,6 +266,15 @@ test('the issue panel can only reach panel routes (audit C2)', async () => {
   assert.ok(logs.some((l) => l.startsWith('forbidden:')));
 });
 
+test('the project page and the issue panel each reach only their own routes', async () => {
+  const post = (path: string, auth: string) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: auth, 'x-forge-oauth-user': 'u' }, body: '{"projectKey":"OPS"}' });
+  const project = fit({ module: 'still-done-project', moduleType: 'jira:projectPage' });
+  assert.equal((await post('/project/overview', panelFit())).status, 403, 'the panel may not read the project page');
+  assert.equal((await post('/panel/issue', project)).status, 403, 'the project page may not reach panel routes');
+  assert.equal((await post('/a2a/json-rpc', project)).status, 403, 'nor the agent');
+  assert.equal((await post('/project/overview', fit())).status, 403, 'backend modules may not call it either');
+});
+
 test('the panel sees the work item it is shown on, on its own site, and runs only listed actions', async () => {
   const post = (path: string, body: string, auth = panelFit()) => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: auth }, body });
   const mine = await (await post('/panel/issue', '{}')).json();

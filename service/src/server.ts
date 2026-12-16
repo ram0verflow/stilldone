@@ -3,6 +3,7 @@ import type { StillDoneAgent } from './agent/agent.js';
 import { handleRpc } from './a2a/rpc.js';
 import type { Role } from './agent/roles.js';
 import type { McpBridge } from './mcp/bridge.js';
+import { overview, ProjectNotVisible, seedSample, type ProjectJira } from './project.js';
 import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
 import type { ContractStore } from './contract/store.js';
@@ -17,6 +18,10 @@ import { cloudIdFromAri, type InstallationStore } from './tenants.js';
 
 /** The issue panel's module key in forge/manifest.yml. */
 export const PANEL_MODULE_KEY = 'still-done-panel';
+/** The project page's module key. */
+export const PROJECT_MODULE_KEY = 'still-done-project';
+/** UI modules run in the user's browser: each may reach only its own routes. */
+const UI_ROUTES: Record<string, string> = { '/panel/': PANEL_MODULE_KEY, '/project/': PROJECT_MODULE_KEY };
 
 export interface SandboxApi {
   actions: Record<string, string>;
@@ -48,6 +53,8 @@ export interface ServerDeps {
   jiraAsUser?: (cloudId: string, userToken: string) => JiraReader;
   /** Latest app system token per site, in memory, for checks that read Jira. */
   tokens?: SystemTokens;
+  /** Jira as the user looking at the project page. */
+  projectJira?: (cloudId: string, userToken: string) => ProjectJira;
   /** Still Done as an MCP server for coding agents, paired from the panel. */
   mcp?: McpBridge;
   /** Runs a contract's checks now (the panel's "Check now"). */
@@ -122,7 +129,7 @@ const TEAM_ROUTES: Record<string, Role> = { '/a2a/pm': 'pm', '/a2a/sre': 'sre', 
 function caller(c: FitClaims): { type: string; key: string; fromUi: boolean } {
   const type = c.app.module?.type ?? '';
   const key = c.app.module?.key ?? '';
-  return { type, key, fromUi: key === PANEL_MODULE_KEY };
+  return { type, key, fromUi: Object.values(UI_ROUTES).includes(key) };
 }
 
 export function createServer(d: ServerDeps): http.Server {
@@ -163,8 +170,8 @@ export function createServer(d: ServerDeps): http.Server {
     const cloudId = cloudIdOf(claims);
     if (!cloudId) throw new FitError('token has no Jira site');
     const who = caller(claims);
-    const panelRoute = path.startsWith('/panel/');
-    if (panelRoute !== who.fromUi || (panelRoute && who.key !== PANEL_MODULE_KEY)) {
+    const uiPrefix = Object.keys(UI_ROUTES).find((pre) => path.startsWith(pre));
+    if (!!uiPrefix !== who.fromUi || (uiPrefix && who.key !== UI_ROUTES[uiPrefix])) {
       throw new Forbidden(`${who.type || 'unknown'}:${who.key || 'unknown'} may not call ${path}`);
     }
     // Backend routes take calls only from the module that owns them (the keys Jira sends live).
@@ -328,6 +335,24 @@ export function createServer(d: ServerDeps): http.Server {
           return send(res, 200, await d.sandbox.console(cloudId, kind, input, service));
         } catch (e) {
           return send(res, 400, { error: e instanceof Error ? e.message : 'console failed' });
+        }
+      }
+
+      // The project page: what Still Done watches in this project, read as the person looking.
+      if (path === '/project/overview' || path === '/project/seed') {
+        const { claims, cloudId } = await authed(req, path);
+        const userToken = req.headers['x-forge-oauth-user'];
+        if (typeof userToken !== 'string' || !userToken) return send(res, 400, { error: 'Still Done needs to read Jira as you, and no user token came with this request.' });
+        const body = await readJson<{ projectKey?: string }>(req);
+        // From the signed token when Jira puts it there; otherwise the body, checked against what the user can see.
+        const projectKey = String(claims.context?.extension?.project?.key ?? body.projectKey ?? '').toUpperCase();
+        const jira = (d.projectJira ?? ((c, t) => new JiraClient({ cloudId: c, token: t })))(cloudId, userToken);
+        try {
+          if (path === '/project/seed') return send(res, 200, await seedSample(projectKey, jira));
+          return send(res, 200, { ...(await overview(d.contracts, cloudId, projectKey, jira)), codingAgents: d.mcp?.pairedOn(cloudId) ?? 0 });
+        } catch (e) {
+          if (e instanceof ProjectNotVisible) return send(res, 403, { error: e.message });
+          throw e;
         }
       }
 

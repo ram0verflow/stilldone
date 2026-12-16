@@ -131,3 +131,17 @@ test('another site\'s work items are out of reach', async () => {
   assert.equal(s.mcp.unpairSite('site-2'), 1);
   assert.equal((await s.rpc('tools/list')).status, 404);
 });
+
+test('a site that keeps entering wrong codes has to wait', async () => {
+  const s = setup();
+  await s.connect();
+  const code = /Pairing code: (\S+)/.exec((await s.tool('pair')).text)![1]!;
+  for (let k = 0; k < MCP_LIMITS.failedPairs; k++) assert.equal(s.mcp.approve(`ZZZ-ZZ${k}`, 'site-1').ok, false);
+  const blocked = s.mcp.approve(code, 'site-1');
+  assert.equal(blocked.ok, false);
+  assert.match((blocked as { error: string }).error, /Too many wrong codes/);
+  // Another site is not affected, and the wait ends.
+  s.advance(MCP_LIMITS.failedWindowMs + 1000);
+  const code2 = /Pairing code: (\S+)/.exec((await s.tool('pair')).text)![1]!;
+  assert.equal(s.mcp.approve(code2, 'site-1').ok, true);
+});

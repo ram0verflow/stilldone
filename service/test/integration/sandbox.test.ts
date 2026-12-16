@@ -136,6 +136,11 @@ test('data survives stop/start and the break-it actions break and repair (audit 
     assert.equal(await ok(m, site, writable), true);
     await m.act(site, 'delete-orders');
     assert.equal(await ok(m, site, rows), false);
+    assert.match(await m.act(site, 'restore-orders'), /restored 100 orders/);
+    assert.equal(await ok(m, site, rows), true);
+    await m.act(site, 'drop-orders');
+    assert.match(await m.act(site, 'restore-orders'), /restored 500 orders/);
+    assert.equal(await ok(m, site, rows), true);
     await m.act(site, 'pause-db');
     assert.equal(await ok(m, site, { ...health, timeoutMs: 3000 }), false);
     await m.act(site, 'unpause-db');

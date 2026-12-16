@@ -1,0 +1,21 @@
+#!/bin/sh
+# Puts back orders that are missing, from the latest backup. Rows that are still
+# there are left alone; a dropped table is recreated first. Prints how many came back.
+set -e
+dir="${BACKUP_DIR:-/var/lib/postgresql/data/backups}"
+[ -s "$dir/latest.dump" ] || { echo "no backup to restore from" >&2; exit 2; }
+db="restore_orders_$$"
+createdb -U postgres "$db"
+trap 'dropdb -U postgres --if-exists "$db"' EXIT
+pg_restore -U postgres -d "$db" --no-owner -t orders "$dir/latest.dump" >/dev/null
+if [ "$(psql -U postgres -d shop -tAc "select to_regclass('public.orders') is null")" = t ]; then
+  pg_dump -U postgres -d "$db" -t orders --schema-only --no-owner | psql -U postgres -d shop -q -v ON_ERROR_STOP=1
+  psql -U postgres -d shop -q -v ON_ERROR_STOP=1 -c 'ALTER TABLE orders OWNER TO app' -c 'ALTER SEQUENCE orders_id_seq OWNER TO app'
+fi
+before=$(psql -U postgres -d shop -tAc 'select count(*) from orders')
+pg_dump -U postgres -d "$db" -t orders --data-only --inserts \
+  | sed -n 's/^\(INSERT INTO .*\);$/\1 ON CONFLICT DO NOTHING;/p' \
+  | psql -U postgres -d shop -q -v ON_ERROR_STOP=1
+psql -U postgres -d shop -q -c "select setval('orders_id_seq', greatest((select max(id) from orders), 1))" >/dev/null
+after=$(psql -U postgres -d shop -tAc 'select count(*) from orders')
+echo "restored $((after - before)) orders from the latest backup ($after now)"

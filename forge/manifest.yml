@@ -67,6 +67,16 @@ modules:
       resolver:
         endpoint: panel-endpoint
 
+  # Every outcome watched in one project, plus a one-click sample release tree.
+  jira:projectPage:
+    - key: still-done-project
+      title: Still Done
+      icon: resource:agent-resources;icons/still-done.svg
+      resource: project
+      render: native
+      resolver:
+        endpoint: project-endpoint
+
   # "Ask Still Done": a native Rovo agent. Rovo's model reads what the person
   # says; every answer comes from these actions, which use only the check
   # catalogue, the site's sandbox and stored contracts. Approval still happens
@@ -245,6 +255,11 @@ modules:
         path: /atlassian/uninstall
     - key: panel-endpoint
       remote: still-done-remote
+    - key: project-endpoint
+      remote: still-done-remote
+      auth:
+        appUserToken:
+          enabled: true
     - key: tick-endpoint
       remote: still-done-remote
       route:
@@ -268,6 +283,8 @@ resources:
     path: static/agent
   - key: panel
     path: src/frontend/index.jsx
+  - key: project
+    path: src/frontend/project.jsx
 
 permissions:
   scopes:
