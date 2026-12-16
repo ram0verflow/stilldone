@@ -431,7 +431,7 @@ export class SandboxManager {
         case 'delete-orders': await sql('DELETE FROM orders WHERE id IN (SELECT id FROM orders ORDER BY id DESC LIMIT 100)'); break;
         case 'delete-backup': await d(['exec', `${px}-db`, 'rm', '-f', '/var/lib/postgresql/data/backups/latest.dump']); break;
         case 'take-backup': await d(['exec', `${px}-db`, '/sandbox/bin/backup']); break;
-        case 'restore-orders': return await d(['exec', `${px}-db`, '/sandbox/bin/restore-orders']);
+        case 'restore-orders': return await d(['exec', '-u', 'postgres', `${px}-db`, '/sandbox/bin/restore-orders']);
         case 'revoke-app-login': await sql('ALTER ROLE app NOLOGIN'); break;
         case 'restore-app-login': await sql('ALTER ROLE app LOGIN'); break;
         case 'read-only-db': await sql('ALTER SYSTEM SET default_transaction_read_only = on'); await sql('SELECT pg_reload_conf()'); break;
