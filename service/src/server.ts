@@ -4,6 +4,7 @@ import { handleRpc } from './a2a/rpc.js';
 import type { Role } from './agent/roles.js';
 import type { McpBridge } from './mcp/bridge.js';
 import type { RunnerHub } from './runner/hub.js';
+import { timelineOf } from './contract/timeline.js';
 import { overview, ProjectNotVisible, seedSample, type ProjectJira } from './project.js';
 import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
@@ -313,6 +314,7 @@ export function createServer(d: ServerDeps): http.Server {
         }
         const items = d.contracts.forIssue(cloudId, issueKey).map((c) => ({
           contract: c, status: d.contracts.status(c.id) ?? null, history: d.contracts.history(c.id, 1),
+          timeline: timelineOf(c, d.contracts.history(c.id, 8)),
         }));
         return send(res, 200, {
           issueKey, contracts: items, actions: d.sandbox?.actions ?? {}, console: !!d.sandbox?.consoleEnabled,

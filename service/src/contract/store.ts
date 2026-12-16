@@ -29,6 +29,8 @@ export interface ContractStatus {
 export interface HistoryEntry extends Verdict {
   /** How many consecutive checks gave this result. */
   seen: number;
+  /** When this run of identical results began (the body is its latest verdict). */
+  firstAt: string;
   lastSeenAt: string;
 }
 
@@ -175,9 +177,9 @@ export class ContractStore {
 
   /** Changes of result, newest first. `body` holds the latest verdict of each run. */
   history(contractId: string, limit = 50): HistoryEntry[] {
-    const rows = this.db.prepare('SELECT body, seen, last_seen_at FROM verdicts WHERE contract_id = ? ORDER BY id DESC LIMIT ?')
-      .all(contractId, limit) as { body: string; seen: number; last_seen_at: string }[];
-    return rows.map((r) => ({ ...(JSON.parse(r.body) as Verdict), seen: r.seen, lastSeenAt: r.last_seen_at }));
+    const rows = this.db.prepare('SELECT at, body, seen, last_seen_at FROM verdicts WHERE contract_id = ? ORDER BY id DESC LIMIT ?')
+      .all(contractId, limit) as { at: string; body: string; seen: number; last_seen_at: string }[];
+    return rows.map((r) => ({ ...(JSON.parse(r.body) as Verdict), seen: r.seen, firstAt: r.at, lastSeenAt: r.last_seen_at }));
   }
 
   /** Whether the contract has ever held. */

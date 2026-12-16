@@ -38,7 +38,33 @@ function every(sec) {
   return sec >= 3600 ? `${sec / 3600} h` : sec >= 60 ? `${sec / 60} min` : `${sec} s`;
 }
 
-function Contract({ contract, status, history }) {
+const when = (iso) => new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function lasted(from, to) {
+  const s = Math.round((Date.parse(to) - Date.parse(from)) / 1000);
+  if (s < 60) return '';
+  if (s < 3600) return ` for ${Math.round(s / 60)} min`;
+  if (s < 86400) return ` for ${Math.round(s / 3600)} h`;
+  return ` for ${Math.round(s / 86400)} d`;
+}
+const TL = { held: ['🟢', 'Held'], failed: ['🔴', 'Failed'], unknown: ['⚪', "Couldn't check"] };
+
+/** Held, broke, came back: each stretch of the same result, newest first. */
+function Timeline({ entries }) {
+  if (!entries?.length) return null;
+  return (
+    <Stack space="space.050">
+      <Heading size="xsmall">History</Heading>
+      {entries.map((t, i) => (
+        <Stack key={`${t.from}-${i}`} space="space.0">
+          <Text size="small">{TL[t.state][0]} <Strong>{TL[t.state][1]}</Strong> from {when(t.from)}{i === 0 ? ' until now' : lasted(t.from, t.to)} · {plural(t.checks, 'check')}</Text>
+          {t.failing.map((f) => <Text key={f.title} size="small" color="color.text.subtle">{f.title}: saw {f.observed}{f.expected ? `, expected ${f.expected}` : ''}</Text>)}
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
+function Contract({ contract, status, history, timeline }) {
   const latest = history[0];
   const state = status?.state ?? 'unverified';
   return (
@@ -65,6 +91,7 @@ function Contract({ contract, status, history }) {
         );
       })}
       <Text>Checked {plural(status?.checks ?? 0, 'time')}, last {ago(status?.lastCheckedAt)}. Re-checked every {every(contract.intervalSec)}.</Text>
+      <Timeline entries={timeline} />
     </Stack>
   );
 }
