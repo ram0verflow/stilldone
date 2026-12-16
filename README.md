@@ -2,7 +2,9 @@
 
 A Rovo agent for Jira (Atlassian Codegeist 2026). **Done should stay done.** Assign a work item to Still Done and it drafts an *outcome contract*: checks, taken from the work item's own words, that prove the work is done. A person approves it, Still Done checks it, moves the work item to Done only when every check passes, and keeps checking afterwards. If the outcome stops being true, the work item reopens itself with evidence; when it holds again, it closes with evidence. Epics and other parents roll up: a parent is done only while every child is done and still holds. Checks are deterministic: the drafter matches the text against a fixed catalogue, and no AI decides whether something holds.
 
-For judges: [JUDGES.md](JUDGES.md) has the install link, a 2-minute quick test and a full walkthrough.
+It is a team of agents, each its own assignee: **Still Done · SRE** (Postgres version, latency budgets, backups that restore), **Still Done · QA** (data that must not be lost, routes, page text) and **Still Done · PM** (parents: done only while every child holds), plus the generalist and **Ask Still Done** in Rovo chat. A **project page** lists every watched outcome in a project and can create a sample release to try it on. Still Done is also an **MCP server**: a coding agent such as Claude Code pairs with a one-time code entered in Jira (no keys), reads the evidence, repairs the practice sandbox and asks for a re-check; only Still Done's own checks close the work item.
+
+For judges: [JUDGES.md](JUDGES.md) has the install link, a 3-minute quick test and a full walkthrough.
 
 ```
 Jira ──A2A JSON-RPC (FIT-signed)──▶ service ──▶ agent ──▶ contracts (SQLite)
@@ -17,7 +19,7 @@ Rovo chat ──actions (FIT, as the user)──▶ │                   ▲
 | Jira itself | every child of a parent is done and its own outcome holds; no open linked bugs | yes |
 | Public web addresses | an https address answers a status, within a time, showing a text (SSRF-guarded: public addresses only, pinned DNS, no redirects) | yes |
 | A person | a sign-off that expires after N days | yes |
-| The site's practice sandbox | Postgres version, table row counts kept, an endpoint answers in time, the latest backup restores | yes, for trying Still Done safely |
+| The site's practice sandbox | Postgres version, table row counts kept, an endpoint answers in time, the latest backup restores; break and restore actions in the panel | yes, for trying Still Done safely |
 | A team's private systems | the same SQL, HTTP and command checks against an internal database or service | **not built**: needs a small runner inside the team's network that runs the same check contract and reports back; the check runners take their targets through one interface (`TargetResolver` in `src/contract/runners.ts`), so that runner is the missing piece, not a redesign |
 
 ## Layout
@@ -29,10 +31,13 @@ Rovo chat ──actions (FIT, as the user)──▶ │                   ▲
   - `src/auth/fit.ts` Forge Invocation Token verification (RS256 via JWKS, node:crypto only)
   - `src/jira/` outbox (leases, per-work-item order, retries, sent at once while a system token is valid) + Jira REST client
   - `src/rovo/` the Ask Still Done actions, reading Jira as the asking user
+  - `src/agent/roles.ts` the SRE, QA and PM agents: which checks each owns
+  - `src/mcp/bridge.ts` the MCP server for coding agents (pairing codes, tools, limits)
+  - `src/project.ts` the project page and the sample release tree
   - `src/legal.ts` the privacy, terms and support pages
   - `src/sandbox/` per-site sandbox manager; `sandbox/bin/` scripts inside it
   - `scripts/demo.ts` the whole loop on one machine, no Jira needed
-- `forge/` the Forge app manifest and issue panel
+- `forge/` the Forge app manifest, the issue panel and the project page
 - `scripts/` server setup, deploy, and the sandbox host firewall
 - `docs/` [SANDBOX.md](docs/SANDBOX.md), [AUDIT.md](docs/AUDIT.md) (every audit finding and its fix), and the Atlassian reference pages used
 

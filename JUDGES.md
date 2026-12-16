@@ -2,16 +2,20 @@
 
 **Done should stay done.** You assign a Jira work item to Still Done. It turns the work item's text into checks of the real outcome, closes the item only when they pass, and then keeps checking. If the outcome stops being true, it reopens the item with evidence. When it holds again, it closes it with receipts. Epics and other parent items roll up their children.
 
-Every site gets its own small practice system, a Postgres database and a web app, so you can break things and watch Jira react. The quick test below takes about 2 minutes once the app is installed; the full walkthrough after it takes about 15.
+Still Done is a small team of agents, each its own assignee in Jira: **Still Done · SRE** (database versions, response times, backups), **Still Done · QA** (data that must not be lost, routes, page text), **Still Done · PM** (Epics and other parents: done only while everything under them stays done), and the generalist **Still Done**. **Ask Still Done** answers questions in Rovo chat.
 
-## Quick test (2 minutes after install)
+Every site gets its own small practice system, a Postgres database and a web app, so you can break things and watch Jira react. Nothing needs to be installed on your computer.
 
-1. Create a work item with the summary **Upgrade the shop database to Postgres 16** and the description **Upgrade Postgres to 16 and keep every order. The shop API health endpoint answers within 300 ms.**
-2. Assign it to **Still Done**. Reply **`approve`** to its draft. It answers "Not true yet": your practice database runs Postgres 14.
-3. Open the work item's **Still Done** panel (apps icon next to the title) and, under **Practice sandbox**, click **Upgrade the database to Postgres 16**. In a minute or two the work item moves to **Done**, with a comment listing what each check saw.
-4. Click **Stop the app** in the panel. Within about a minute the work item reopens, with a comment saying what stopped being true. Click **Start the app** and it closes again.
+## Quick test (about 3 minutes after install)
 
-Steps 1–2 need the app installed (below) and Rovo on your site.
+1. **Make a sample release.** In any software project, open the **Still Done** project page (in the project's tabs, under **More** if it isn't shown) and click **Create sample release tree**. It creates an Epic and three tasks and lists what to do with each.
+2. **Assign the Postgres task to Still Done · SRE.** In the agent session it drafts three checks (Postgres 16, the health endpoint within 300 ms, the latest backup restores). Reply **`approve`**. It answers "Not true yet": your practice database runs Postgres 14.
+3. **Assign the orders task to Still Done · QA and approve,** and **assign the Epic to Still Done · PM and approve.** The project page now lists all three with who watches them.
+4. **Make it true.** Open the Postgres task's **Still Done** panel (apps icon next to the title) and, under **Practice sandbox**, click **Upgrade the database to Postgres 16**. In a minute or two the task moves to **Done**, with a comment listing what each check saw; once its siblings hold, the Epic closes too.
+5. **Break it.** In the panel, click **Delete the 100 newest orders**. Within seconds QA reopens the orders task ("saw 400, expected ≥ 500") and the Epic reopens behind it. In Rovo chat, ask **Ask Still Done** "What is broken right now?".
+6. **Fix it.** Click **Restore missing orders from the latest backup**. Still Done checks again by itself and closes the task and the Epic, with a comment saying how long the outcome was broken.
+
+Optional: connect a coding agent (below) and let it do step 6 instead.
 
 ## What you need
 
@@ -68,7 +72,7 @@ In the panel, click **Upgrade the database to Postgres 16**. This takes a minute
 
 In the panel, click **Stop the app**. Within about a minute, Still Done reopens the work item and comments what stopped being true, and when. Then click **Start the app**: the work item closes again, with a comment saying how long it was broken.
 
-Other things to try: **Freeze the database**, **Make the database read-only**, **Delete the latest backup** (fix with **Take a backup now**). **Delete the 100 newest orders** and **Drop the orders table** lose data for good, so do those last.
+Other things to try: **Freeze the database**, **Make the database read-only**, **Delete the latest backup** (fix with **Take a backup now**), **Delete the 100 newest orders** or **Drop the orders table** (fix either with **Restore missing orders from the latest backup**, as long as a backup exists).
 
 ## 7. Epics roll up
 
@@ -87,6 +91,20 @@ Open Rovo chat, choose the **Ask Still Done** agent and try:
 - *What is broken right now?*
 
 Ask Still Done reads Jira as you, so it only talks about work items you can see.
+
+## 9. The team: who watches what
+
+Assign a work item to a specialist and it drafts only the checks it owns. Give **Still Done · SRE** a task that only says "keep every order" and it answers that nothing in it is its job and names **Still Done · QA**. Each agent signs its own comments ("Still Done · QA: this outcome stopped being true…").
+
+## 10. Connect a coding agent (optional, needs Claude Code or another MCP client)
+
+Still Done is also an MCP server at `https://16-4-107-130.sslip.io/mcp`. With Claude Code:
+
+```
+claude mcp add --transport http stilldone https://16-4-107-130.sslip.io/mcp
+```
+
+Ask it to pair with Still Done. It shows a code like `ABC-123`; in any work item's **Still Done** panel, open **Coding agent → Connect a coding agent** and enter the code. No keys are copied anywhere: the code works once, for 10 minutes, and ties only that session to your site. The agent can list what is broken, read the evidence, work in your practice sandbox (SQL, shell, the same actions as the panel) and ask for a re-check. It can't close a work item: only Still Done's own checks do. **Disconnect all** in the panel ends every session.
 
 ## Good to know
 
