@@ -80,10 +80,12 @@ No `forbidden:` lines. `/atlassian/installed` and `/atlassian/uninstall` were no
 ## Still open
 
 - The service user is in the `docker` group, which is root-equivalent. A Docker socket proxy or rootless Docker would narrow that.
-- The repair step (Bitbucket PR + Pipelines) isn't built; broken outcomes are reported for a person to fix.
-- Checks reach the site's practice sandbox, public https addresses and Jira itself. A team's private systems (an internal database or service) need a runner inside their network, which isn't built.
+- The repair step (Bitbucket PR + Pipelines) isn't built; a person or a paired coding agent (over MCP) repairs the practice sandbox, and only Still Done's own checks close the work item again.
 
 ## Resolved since
+
+- A team's private systems: the private-network runner (`service/src/runner/`, `a35896e`) runs inside the team's network, connects out only, is paired with a one-time code from the panel, and runs read-only HTTP and SQL checks, never commands (`runner.test.ts`).
+- Coding-agent changes are on record: every sandbox action, SQL or shell command a paired agent runs is posted as a Still Done comment on the work items open at the time (`mcp.test.ts`).
 
 - Install and uninstall triggers: verified live (`core:trigger:installed-trigger` brings a system token; `core:preUninstall:uninstall-trigger` purges the site's data and sandbox within about 30 s).
 - Backend routes take calls only from the module that owns them (`ROUTE_OWNERS` in `server.ts`), and the panel takes the work item only from the signed token.

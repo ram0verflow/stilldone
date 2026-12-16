@@ -111,7 +111,11 @@ Still Done is a standard MCP server (Streamable HTTP, no keys) at `https://16-4-
 
 Ask it to pair with Still Done. It shows a code like `ABC-123`; in any work item's **Still Done** panel, open **Coding agent → Connect a coding agent** and enter the code. No keys are copied anywhere: the code works once, for 10 minutes, and ties only that session to your site. The agent can list what is broken, read the evidence, work in your practice sandbox (SQL, shell, the same actions as the panel) and ask for a re-check. It can't close a work item: only Still Done's own checks do. Everything it changes in the sandbox is posted as a Still Done comment on the work items that were open at the time, so the fix is on record. **Disconnect all** in the panel ends every session.
 
-## 11. Your own systems (optional)
+## 11. Still Done's tools on Atlassian's MCP server (optional)
+
+Still Done also exposes its Rovo actions as tools on the Atlassian MCP server (`rovo:mcp`): **list-broken**, **explain-outcome**, **check-now** and **propose-checks**. Custom agents in Rovo Studio can use them, and so can MCP clients once a site admin turns it on: Atlassian Administration → Apps → Sites → your site → Connected apps → Still Done → Tools → expose tools. Then add `https://mcp.atlassian.com/forge/3982779a-ba41-4d4c-b629-a3c030625ce5` to the client and sign in with Atlassian. These tools run as you and see only the work items you can see. They read and re-check; any status change still comes only from Still Done's own checks.
+
+## 12. Your own systems (optional)
 
 The practice sandbox is for trying Still Done safely. To check a real internal database or service, run the private-network runner next to it; it only connects out, so nothing needs to be opened:
 

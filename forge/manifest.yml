@@ -5,6 +5,14 @@ app:
   id: ari:cloud:ecosystem::app/3982779a-ba41-4d4c-b629-a3c030625ce5
   runtime:
     name: nodejs22.x
+  # Required with rovo:mcp: how Rovo and MCP clients find Still Done's tools.
+  rovo:
+    tag: still
+    description: Keeps Jira work done; checks outcomes after Done, lists what broke and re-checks on demand
+    keywords:
+      - outcomes
+      - verification
+      - regressions
 
 modules:
   rovo:agentConnector:
@@ -114,6 +122,19 @@ modules:
         - explain-outcome
         - check-now
         - list-broken
+
+  # The same four actions as tools on Atlassian's MCP server: Rovo Studio
+  # agents and MCP clients (via https://mcp.atlassian.com/forge/<appId>, once a
+  # site admin enables it) can ask what's broken, why, and check again. They
+  # run as the calling user, so they see only work items that user can see.
+  rovo:mcp:
+    - key: still-done-tools
+      name: Still Done
+      tools:
+        - list-broken
+        - explain-outcome
+        - check-now
+        - propose-checks
 
   action:
     - key: propose-checks
