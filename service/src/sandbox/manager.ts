@@ -36,6 +36,13 @@ export interface SandboxOptions {
   runtime?: string;
   /** At most this many sandboxes exist at once; new sites wait for a free slot. */
   maxSandboxes?: number;
+  /**
+   * When every slot is taken, the sandbox idle longest is wiped to make room,
+   * but only if it has been idle at least this long.
+   */
+  evictIdleMs?: number;
+  /** Told about each sandbox wiped to make room for another site. */
+  onEvicted?: (siteId: string) => void;
   /** At most this many sandboxes are created at the same time. */
   maxCreating?: number;
   /**
@@ -154,7 +161,10 @@ export class SandboxManager {
       // from ~150 ms to ~500 ms whenever a check touched the database too.
       cpus: '1',
       runtime: process.env.SANDBOX_RUNTIME ?? '',
-      maxSandboxes: Number(process.env.MAX_SANDBOXES ?? 20),
+      // About 120 MB each in use (Postgres ~100, app ~15), so 36 fit in 8 GB.
+      maxSandboxes: Number(process.env.MAX_SANDBOXES ?? 36),
+      evictIdleMs: 24 * 60 * 60 * 1000,
+      onEvicted: () => {},
       maxCreating: 2,
       allowUnsafeConsole: false,
       binDir: BIN_DIR,
@@ -201,12 +211,18 @@ export class SandboxManager {
     });
   }
 
-  private async makeRoom(): Promise<void> {
+  /** Frees a slot if all are taken: expired sandboxes first, then the one idle longest. */
+  async makeRoom(): Promise<void> {
     if (this.o.lastUsed.all().length < this.o.maxSandboxes) return;
     await this.reapExpired();
-    if (this.o.lastUsed.all().length >= this.o.maxSandboxes) {
-      throw new CapacityError('Every sandbox slot is in use right now. Try again in a little while.');
+    if (this.o.lastUsed.all().length < this.o.maxSandboxes) return;
+    const idlest = this.o.lastUsed.all().sort((a, b) => a.at - b.at)[0];
+    if (idlest && this.o.now() - idlest.at >= this.o.evictIdleMs) {
+      await this.remove(idlest.siteId);
+      this.o.onEvicted(idlest.siteId);
+      return;
     }
+    throw new CapacityError('Every sandbox slot is in use right now. Try again in a little while.');
   }
 
   private async create(siteId: string, snap: SandboxSnapshot): Promise<void> {

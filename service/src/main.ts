@@ -47,7 +47,12 @@ for (const f of readdirSync(BIN_DIR)) {
   // Scripts run inside the sandbox; their mode must not depend on how the code got here (git, a copy, a Mac).
   chmodSync(join(binDir, f), f.endsWith('.sql') ? 0o644 : 0o755);
 }
-const sandboxes = new SandboxManager({ lastUsed: sandboxUsage(db), binDir });
+// A sandbox wiped to make room is gone for good, like a reaped one: its
+// contracts stop being checked instead of failing forever.
+const stopChecking = (siteId: string) => {
+  for (const c of contracts.bySite(siteId)) contracts.deactivate(c.id);
+};
+const sandboxes = new SandboxManager({ lastUsed: sandboxUsage(db), binDir, onEvicted: stopChecking });
 
 const tokens = new SystemTokens({ log: (l) => console.log(l) });
 const jiraFor = (siteId: string) => (token: string) => new JiraClient({ cloudId: siteId, token });
@@ -163,12 +168,8 @@ const server = createServer({
   sandbox: sandboxApi,
 });
 
-// A reaped sandbox is gone for good, so its contracts stop being checked
-// instead of failing forever.
 const reap = async () => {
-  for (const siteId of await sandboxes.reapExpired()) {
-    for (const c of contracts.bySite(siteId)) contracts.deactivate(c.id);
-  }
+  for (const siteId of await sandboxes.reapExpired()) stopChecking(siteId);
 };
 
 const port = Number(process.env.PORT ?? 8080);
