@@ -113,7 +113,7 @@ Ask it to pair with Still Done. It shows a code like `ABC-123`; in any work item
 
 ## 11. Still Done's tools on Atlassian's MCP server (optional)
 
-Still Done also exposes its Rovo actions as tools on the Atlassian MCP server (`rovo:mcp`): **list-broken**, **explain-outcome**, **check-now** and **propose-checks**. Custom agents in Rovo Studio can use them, and so can MCP clients once a site admin turns it on: Atlassian Administration → Apps → Sites → your site → Connected apps → Still Done → Tools → expose tools. Then add `https://mcp.atlassian.com/forge/3982779a-ba41-4d4c-b629-a3c030625ce5` to the client and sign in with Atlassian. These tools run as you and see only the work items you can see. They read and re-check; any status change still comes only from Still Done's own checks.
+Still Done also exposes its Rovo actions as tools on the Atlassian MCP server (`rovo:mcp`): **list-broken**, **explain-outcome**, **check-now** and **propose-checks**. Custom agents in Rovo Studio can use them, and so can MCP clients once a site admin turns it on: Atlassian Administration → your site → Site settings → **Connected apps** → **Still Done** → Details → **Enable tools** (confirm **Enable**). Then add `https://mcp.atlassian.com/forge/3982779a-ba41-4d4c-b629-a3c030625ce5` to the client, sign in with Atlassian, pick your site and **Accept**. Verified on 17 Dec 2026: an MCP client listed the four tools and `list-broken` answered from the live site. These tools run as you and see only the work items you can see. They read and re-check; any status change still comes only from Still Done's own checks.
 
 ## 12. Your own systems (optional)
 
