@@ -36,7 +36,13 @@ function App() {
 
   const makeSample = async () => {
     setBusy(true);
-    try { const r = await call('/project/seed', { projectKey }); setSeed(r); await load(); } catch (e) { setSeed({ error: String(e.message ?? e) }); }
+    try {
+      const r = await call('/project/seed', { projectKey });
+      setSeed(r);
+      await load();
+      // The last checks can finish after the answer; look again shortly.
+      if (r.watching) setTimeout(() => load(), 8000);
+    } catch (e) { setSeed({ error: String(e.message ?? e) }); }
     setBusy(false);
   };
 
@@ -72,7 +78,7 @@ function App() {
       <Box>
         <Stack space="space.100">
           <Heading size="xsmall">Try it on a sample release</Heading>
-          <Text>Creates an Epic with three tasks in this project, each written for a different agent. Clicking again shows the same ones instead of making more.</Text>
+          <Text>Creates an Epic with three tasks in this project, each written for a different agent, and sets up the checks each agent would draft, so you can break and fix things straight away. Clicking again shows the same ones instead of making more.</Text>
           <Inline><LoadingButton appearance="primary" isLoading={busy} onClick={makeSample}>Create sample release tree</LoadingButton></Inline>
           {seed?.error && <SectionMessage appearance="error"><Text>{seed.error}</Text></SectionMessage>}
           {seed?.keys && (

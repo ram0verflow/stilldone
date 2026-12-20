@@ -74,7 +74,7 @@ function Contract({ contract, status, history, timeline }) {
         <Lozenge appearance={tone[state] ?? 'default'} isBold>{label[state] ?? state}</Lozenge>
         <Lozenge>{kind[contract.type] ?? contract.type}</Lozenge>
       </Inline>
-      {contract.role && <Text size="small" color="color.text.subtle">Watched by {watcher[contract.role] ?? 'Still Done'}</Text>}
+      {contract.role && <Text size="small" color="color.text.subtle">Watched by {watcher[contract.role] ?? 'Still Done'}{contract.sample ? ', with the checks it would draft, set up by the sample release tree' : ''}</Text>}
       {status?.inconclusive && (
         <SectionMessage appearance="warning"><Text>The sandbox couldn't be checked just now, so nothing changes until it can.</Text></SectionMessage>
       )}

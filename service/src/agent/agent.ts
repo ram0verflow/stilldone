@@ -51,6 +51,19 @@ export interface Pending {
   handoff?: Draft['handoff'];
 }
 
+/** A work item to watch without a chat, e.g. one of the sample release tree's. */
+export interface Adoption {
+  issueKey: string;
+  summary: string;
+  description?: string;
+  issueType?: string;
+  childCount?: number;
+  role?: Role;
+}
+
+/** Said under every comment on a contract the sample release tree set up. */
+const SAMPLE_NOTE = 'These checks were set up by the sample release tree, the ones this agent drafts for this work item. Assign it to the agent to draft and approve your own.';
+
 const APPROVE = new Set(['approve', 'approved', 'yes', 'y', 'ok', 'okay', 'lgtm', 'go', 'go ahead', 'ship it', 'sounds good', '👍']);
 const DECLINE = new Set(['no', 'n', 'cancel', 'stop', 'reject', 'decline', 'nevermind', 'never mind']);
 const HELP = 'Reply "approve" to start. To change it: "remove 2", "every 5 min", or say what else to check, e.g. "and table orders" or "not the health endpoint".';
@@ -125,7 +138,7 @@ export class StillDoneAgent {
     const evidence = renderEvidence(c, e.verdict);
     if (e.type === 'became_true') {
       this.o.outbox.add(c.siteId, c.issueKey, 'close',
-        [`${agentName(c.role)}: the outcome is true now, so ${c.issueKey} is done, with receipts.`, `Outcome: ${c.outcome}`, '', evidence].join('\n'));
+        [`${agentName(c.role)}: the outcome is true now, so ${c.issueKey} is done, with receipts.`, `Outcome: ${c.outcome}`, '', evidence, ...sampleNote(c)].join('\n'));
     } else if (e.type === 'broke') {
       const expired = c.checks.some((x) => x.kind === 'attestation' && e.failing.includes(x.id));
       this.o.outbox.add(c.siteId, c.issueKey, 'reopen', [
@@ -133,6 +146,7 @@ export class StillDoneAgent {
         expired
           ? 'The sign-off expired. Assign the work item to Still Done again to confirm it, or say how it could be checked automatically.'
           : 'Automatic repair is not set up, so a person needs to fix this. I will close it again as soon as the outcome holds.',
+        ...sampleNote(c),
       ].join('\n'));
     } else if (e.type === 'restored') {
       this.o.outbox.add(c.siteId, c.issueKey, 'close',
@@ -140,7 +154,7 @@ export class StillDoneAgent {
           // Say when it broke: a short break can be fixed before its reopen
           // goes out, and then this is the first the reader hears of it.
           `${agentName(c.role)}: the outcome holds again. It stopped being true at ${when(new Date(Date.parse(e.verdict.at) - e.brokenForSec * 1000).toISOString())} and was broken for ${humanSec(e.brokenForSec)}.`,
-          `Outcome: ${c.outcome}`, '', evidence].join('\n'));
+          `Outcome: ${c.outcome}`, '', evidence, ...sampleNote(c)].join('\n'));
     }
   }
 
@@ -222,6 +236,34 @@ export class StillDoneAgent {
     return this.o.tasks.get(r.task.id, ctx.siteId)!.task;
   }
 
+  /**
+   * Watches a work item with the checks its agent would draft, approved
+   * without a chat. Only for the sample release tree, whose button says it
+   * does this; the contract is marked `sample` so its comments and the panel
+   * say so. Returns the contract id, or undefined when nothing could be
+   * drafted or the site already tracks all it can.
+   */
+  async adopt(siteId: string, item: Adoption, approvedBy?: string): Promise<string | undefined> {
+    if (this.o.contracts.countActive(siteId) >= this.maxContracts) return undefined;
+    await this.o.prepare(siteId);
+    const facts = await this.o.facts(siteId);
+    const draft = await this.o.drafter.draft({ siteId, ...item }, facts);
+    const p = onRunner({ issueKey: item.issueKey, outcome: draft.outcome, intervalSec: draft.intervalSec, probes: draft.checks.map((check, i) => ({ check, why: draft.why[i] ?? '' })) }, facts);
+    if (!p.probes.length) return undefined;
+    const d = toDraft(p);
+    const contract: Contract = {
+      id: randomUUID(), siteId, issueKey: item.issueKey, outcome: d.outcome, type: d.type, checks: d.checks, intervalSec: d.intervalSec,
+      ...(approvedBy ? { approvedBy } : {}), version: 1, createdAt: this.now(), sample: true, ...(item.role ? { role: item.role } : {}),
+    };
+    tx(this.o.contracts.db, () => {
+      this.o.contracts.save(contract);
+      this.o.contracts.supersede(contract);
+    });
+    // The reconciler keeps checking if this first look fails.
+    await this.o.reconciler.check(contract.id).catch(() => undefined);
+    return contract.id;
+  }
+
   // ---- approval and verification ----
 
   private approve(ctx: ContextRecord, task: A2ATask, p: Pending): A2ATask {
@@ -300,6 +342,10 @@ export class StillDoneAgent {
     this.inflight.add(p);
     void p.finally(() => this.inflight.delete(p));
   }
+}
+
+function sampleNote(c: Contract): string[] {
+  return c.sample ? ['', SAMPLE_NOTE] : [];
 }
 
 function toDraft(p: Pending): Draft {

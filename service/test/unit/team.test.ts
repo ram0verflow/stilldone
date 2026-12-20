@@ -116,3 +116,35 @@ test('a specialist with nothing of its own says what it watches', async () => {
   assert.match(text(t), /Nothing in K-8 is mine to watch\. As Still Done · QA I watch/);
   assert.match(text(t), /Still Done · SRE's job/);
 });
+
+test('the sample tree’s checks are the agent’s own draft, approved by the clicker, marked as the sample’s, and replaced by an approval', async () => {
+  app.status.clear();
+  const s = setup();
+  const id = await s.agent.adopt('site-1', { issueKey: 'K-9', summary: 'The API stays healthy', role: 'qa' }, 'judge-1');
+  assert.ok(id);
+  const c = s.contracts.get(id)!;
+  assert.equal(c.sample, true);
+  assert.equal(c.role, 'qa');
+  assert.equal(c.approvedBy, 'judge-1');
+  assert.deepEqual(c.checks.map((x) => x.id), ['http-health']);
+  assert.equal(s.contracts.status(id)?.state, 'holding', 'checked at once, so it closes without waiting');
+  const close = s.outbox.pending('site-1').find((o) => o.issueKey === 'K-9')!;
+  assert.match(close.text, /^Still Done · QA: the outcome is true now/);
+  assert.match(close.text, /set up by the sample release tree/);
+
+  // Assigning it to the agent and approving replaces the sample's checks with the person's own.
+  const QA: Caller = { siteId: 'site-1', role: 'qa' };
+  const first = await s.agent.sendMessage(assign('K-9', 'The API stays healthy'), QA);
+  await s.agent.idle();
+  await s.agent.sendMessage(reply(first.contextId, 'approve'), QA);
+  await s.agent.idle();
+  const active = s.contracts.forIssue('site-1', 'K-9').filter((x) => s.contracts.isActive(x.id));
+  assert.equal(active.length, 1);
+  assert.equal(active[0]!.sample, undefined);
+});
+
+test('a work item with nothing for that agent to watch sets up nothing', async () => {
+  const s = setup();
+  assert.equal(await s.agent.adopt('site-1', { issueKey: 'K-10', summary: 'Upgrade Postgres to 16', role: 'qa' }), undefined);
+  assert.equal(s.contracts.forIssue('site-1', 'K-10').length, 0);
+});

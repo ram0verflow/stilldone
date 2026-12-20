@@ -96,6 +96,8 @@ export interface Contract {
   approvedBy?: string;
   /** The teammate that watches it; none for the generalist. */
   role?: 'pm' | 'sre' | 'qa';
+  /** Set up by the sample release tree's button, not approved in an agent chat. */
+  sample?: boolean;
   version: number;
   createdAt: string;
 }

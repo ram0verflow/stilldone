@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { ContractStore } from '../../src/contract/store.js';
 import type { Contract } from '../../src/contract/types.js';
 import { openDb } from '../../src/db.js';
-import { overview, ProjectNotVisible, seedSample, SAMPLE_LABEL, type ProjectJira } from '../../src/project.js';
+import { overview, ProjectNotVisible, seedSample, SAMPLE_LABEL, type ProjectJira, type SampleItem } from '../../src/project.js';
 
 function fakeJira(o: { hidden?: string[]; project?: boolean; types?: { id: string; name: string; subtask: boolean; level?: number }[] } = {}) {
   const made: { summary: string; parentKey?: string; labels?: string[]; typeId: string }[] = [];
@@ -65,4 +65,30 @@ test('without an Epic type the tasks are made on their own', async () => {
   assert.equal(made.length, 3);
   assert.ok(made.every((m) => !m.parentKey && m.typeId === '9'));
   assert.equal(r.keys.length, 3);
+});
+
+test('with watch, the sample tree gets each agent’s checks, children first and the Epic last', async () => {
+  const { jira } = fakeJira();
+  let seen: SampleItem[] = [];
+  const r = await seedSample('K', jira, { watch: async (items) => { seen = items; } });
+  assert.equal(r.watching, true);
+  assert.deepEqual(r.keys, ['K-100', 'K-101', 'K-102', 'K-103']);
+  assert.deepEqual(seen.map((i) => [i.issueKey, i.role]), [['K-101', 'sre'], ['K-102', 'qa'], ['K-103', 'sre'], ['K-100', 'pm']]);
+  assert.deepEqual([seen[3]!.issueType, seen[3]!.childCount], ['Epic', 3]);
+  assert.match(r.next.join('\n'), /K-101 is not true yet.*Upgrade the database to Postgres 16/);
+  assert.match(r.next.join('\n'), /Delete the 100 newest orders.*K-102 and K-100 reopen/);
+  assert.match(r.next.join('\n'), /assign K-103 to Still Done · SRE/);
+
+  // A second click says whether the tree is watched.
+  assert.equal((await seedSample('K', jira, { isWatched: () => true })).watching, true);
+  const unwatched = await seedSample('K', jira, { isWatched: (k) => k !== 'K-100' });
+  assert.equal(unwatched.watching, false);
+  assert.match(unwatched.next[0]!, /Assign K-101 to Still Done · SRE/);
+});
+
+test('the answer does not wait for slow checks, and a failing watch still returns the tree', async () => {
+  const slow = await seedSample('K', fakeJira().jira, { watch: () => new Promise(() => {}), waitMs: 10 });
+  assert.equal(slow.created, true);
+  const failing = await seedSample('K', fakeJira().jira, { watch: async () => { throw new Error('sandbox down'); } });
+  assert.equal(failing.keys.length, 4);
 });

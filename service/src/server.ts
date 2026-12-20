@@ -5,7 +5,7 @@ import type { Role } from './agent/roles.js';
 import type { McpBridge } from './mcp/bridge.js';
 import type { RunnerHub } from './runner/hub.js';
 import { timelineOf } from './contract/timeline.js';
-import { overview, ProjectNotVisible, seedSample, type ProjectJira } from './project.js';
+import { overview, ProjectNotVisible, seedSample, type ProjectJira, type SampleItem } from './project.js';
 import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
 import type { ContractStore } from './contract/store.js';
@@ -71,6 +71,8 @@ export interface ServerDeps {
    * the Postgres upgrade alone takes about a minute.
    */
   actWaitMs?: number;
+  /** How long /project/seed waits for the sample's checks before answering (Forge allows 25 s). */
+  seedWaitMs?: number;
 }
 
 /** A sandbox action the panel started, and how the last one ended, per site. */
@@ -391,7 +393,14 @@ export function createServer(d: ServerDeps): http.Server {
         const projectKey = String(claims.context?.extension?.project?.key ?? body.projectKey ?? '').toUpperCase();
         const jira = (d.projectJira ?? ((c, t) => new JiraClient({ cloudId: c, token: t })))(cloudId, userToken);
         try {
-          if (path === '/project/seed') return send(res, 200, await seedSample(projectKey, jira));
+          if (path === '/project/seed') {
+            // The sample's checks are set up in order, children first, so the Epic's roll-up sees them.
+            const watch = async (items: SampleItem[]) => {
+              for (const i of items) await d.agent.adopt(cloudId, i, claims.principal).catch((e) => log(`sample watch on ${i.issueKey} failed: ${String(e)}`));
+            };
+            const isWatched = (k: string) => d.contracts.forIssue(cloudId, k).some((c) => d.contracts.isActive(c.id));
+            return send(res, 200, await seedSample(projectKey, jira, { watch, isWatched, ...(d.seedWaitMs !== undefined ? { waitMs: d.seedWaitMs } : {}) }));
+          }
           return send(res, 200, { ...(await overview(d.contracts, cloudId, projectKey, jira)), codingAgents: d.mcp?.pairedOn(cloudId) ?? 0 });
         } catch (e) {
           if (e instanceof ProjectNotVisible) return send(res, 403, { error: e.message });
