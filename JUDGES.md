@@ -6,16 +6,17 @@ Still Done is a small team of agents, each its own assignee in Jira: **Still Don
 
 Every site gets its own small practice system, a Postgres database and a web app, so you can break things and watch Jira react. Nothing needs to be installed on your computer.
 
-## Quick test (about 3 minutes after install)
+## Quick test (about 5 minutes after install, plus 2 or 3 to watch an agent draft)
 
-1. **Make a sample release.** In any software project, open the **Still Done** project page (in the project's tabs, under **More** if it isn't shown) and click **Create sample release tree**. It creates an Epic and three tasks and lists what to do with each.
-2. **Assign the Postgres task to Still Done · SRE.** In the agent session it drafts three checks (Postgres 16, the health endpoint within 300 ms, the latest backup restores). Reply **`approve`**. It answers "Not true yet": your practice database runs Postgres 14.
-3. **Assign the orders task to Still Done · QA, the storefront task to Still Done · SRE, and the Epic to Still Done · PM,** approving each. The Epic is done only when all three tasks are, so every task needs a watcher. The project page now lists all four with who watches them.
-4. **Make it true.** Open the Postgres task's **Still Done** panel (apps icon next to the title) and, under **Practice sandbox**, click **Upgrade the database to Postgres 16**. In a minute or two the task moves to **Done**, with a comment listing what each check saw; once its siblings hold, the Epic closes too.
-5. **Break it.** In the panel, click **Delete the 100 newest orders**. Within seconds QA reopens the orders task ("saw 400, expected ≥ 500") and the Epic reopens behind it. In Rovo chat, ask **Ask Still Done** "What is broken right now?".
-6. **Fix it.** Click **Restore missing orders from the latest backup**. Still Done checks again by itself and closes the task and the Epic, with a comment saying how long the outcome was broken.
+Demo sites may first show a "How we use Jira" welcome dialog, and a fresh site may ask "What kind of work do you do?" the first time you open a work item; close or answer these and carry on.
 
-Optional: connect a coding agent (below) and let it do step 6 instead.
+1. **Make a sample release.** In any software project, open the **Still Done** project page (in the project's tabs, under **More** if it isn't shown) and click **Create sample release tree**. It creates an Epic and three tasks, and sets up on each the checks its agent would draft (labelled as set up by the sample), so you can break things straight away. Within about 20 seconds the page lists all four with who watches them: the orders and storefront tasks hold, so Still Done closes them with receipts; the Postgres task and the Epic are **not true yet**. If they aren't listed yet, click **Refresh**.
+2. **Make it true.** Open the Postgres task's **Still Done** panel (apps icon next to the title), click **Show** next to **Practice sandbox**, and click **Upgrade the database to Postgres 16**. This takes a minute or two, and for about 30 seconds while it runs a check may show every check failing; that's expected. Then the task moves to **Done** with a comment listing what each check saw, and with all three tasks holding, the Epic closes within about a minute.
+3. **Break it.** In the panel, click **Delete the 100 newest orders**. Within about 30 seconds QA reopens the orders task ("saw 400, expected ≥ 500") and the Epic reopens behind it, both with a comment saying what stopped being true.
+4. **Fix it.** Click **Restore missing orders from the latest backup**. Within about 30 seconds Still Done closes the orders task and the Epic again, with a comment saying how long the outcome was broken.
+5. **Watch an agent draft its own checks.** First check that **Still Done · SRE** is listed in a work item's **Assignee** field: the agents can take about 5 minutes to appear after install, and need Rovo (see **Good to know**). **Ask Still Done** is listed there too; don't assign it, it's the chat agent. Assign the storefront task to **Still Done · SRE**. In its agent session it drafts the checks (the storefront within 1500 ms, the health endpoint within 500 ms); if the session's **Open chat** button is greyed out, reload the page, then open the session. Reply **`approve`**: its checks replace the sample's, and it confirms they hold.
+
+Optional: in Rovo chat, ask **Ask Still Done** "What is broken right now?" after step 3, or connect a coding agent (below) and let it do step 4. The numbered sections below walk through everything from scratch, with your own work items.
 
 ## What you need
 
@@ -46,7 +47,7 @@ The panel shows the work item's outcome contract, with each check's pass or fail
 
 ## 4. Assign the work item to Still Done
 
-Set the **Assignee** to **Still Done** (it's listed with the agents). Still Done answers in the work item's agent session with a draft of what "done" means, for example:
+Set the **Assignee** to **Still Done** (it's listed with the agents). Still Done answers in the work item's agent session with a draft of what "done" means (if the session's **Open chat** button is greyed out, reload the page), for example:
 
 1. Postgres runs version 16
 2. Table orders keeps at least its 500 rows
@@ -128,7 +129,7 @@ It prints a code; enter it in the same **Connect a coding agent** box. From then
 
 ## Good to know
 
-- **The agents don't show up in Assignee?** Rovo isn't on for that site (there is no **Ask Rovo** button at the top). Turn it on in Atlassian Administration → Rovo, wait a minute, and reload: Still Done, Still Done · SRE, · QA, · PM and Ask Still Done then appear. Everything else (the project page, the panel, the sandbox) works without Rovo; assigning work to agents doesn't.
+- **The agents don't show up in Assignee?** Rovo isn't on for that site (there is no **Ask Rovo** button at the top). Turn it on in Atlassian Administration → Rovo, wait a few minutes, and reload: Still Done, Still Done · SRE, · QA, · PM and Ask Still Done then appear. Even with Rovo on, they can take about 5 minutes to appear after install. If they still don't show, email us at the address under **Help**. Everything else (the project page, the sample tree, the panel, the sandbox) works without Rovo; assigning work to agents doesn't.
 
 - **Timing:** checks run every minute by default, a few seconds after a failure to confirm it. Jira updates usually land within a minute.
 - **Please don't uninstall and reinstall during the test.** Uninstalling deletes everything Still Done holds for your site, and reinstalling gives the agent a new identity, so earlier assignments show as "(Deactivated)".
