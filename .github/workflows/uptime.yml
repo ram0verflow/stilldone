@@ -1,0 +1,60 @@
+# Watches Still Done from outside its own server through the judging window
+# (5 Jan to 3 Feb 2027). The server's own monitor (scripts/monitor.sh) can't
+# report a server that is down entirely; this can. When /healthz stops
+# answering, it opens an issue titled "Still Done is down" (GitHub notifies
+# the repository's owner) and closes it with a comment when it answers again.
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HOST: 16-4-107-130.sslip.io
+      TITLE: Still Done is down
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check the service
+        id: probe
+        run: |
+          ok=no
+          # Three tries a minute apart, so a deploy's few seconds of restart don't count.
+          for i in 1 2 3; do
+            code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "https://$HOST/healthz" || true)
+            page=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "https://$HOST/privacy" || true)
+            echo "try $i: /healthz $code, /privacy $page"
+            if [ "$code" = 200 ] && [ "$page" = 200 ]; then ok=yes; break; fi
+            [ "$i" = 3 ] || sleep 60
+          done
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the issue when it is down
+        if: steps.probe.outputs.ok != 'yes'
+        run: |
+          now=$(date -u +'%d %b %H:%M UTC')
+          n=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          body="https://$HOST/healthz answered ${{ steps.probe.outputs.code }} three times in a row at $now. On the server: systemctl status stilldone caddy, then journalctl -u stilldone -n 100. Restart with: sudo systemctl restart stilldone"
+          if [ -n "$n" ]; then gh issue comment "$n" --body "Still down at $now (${{ steps.probe.outputs.code }})."
+          else gh issue create --title "$TITLE" --body "$body"; fi
+          exit 1
+
+      - name: Close the issue when it is back
+        if: steps.probe.outputs.ok == 'yes'
+        run: |
+          for n in $(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Back up: /healthz answers 200 again at $(date -u +'%d %b %H:%M UTC')."
+          done
