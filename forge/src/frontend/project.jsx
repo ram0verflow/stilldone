@@ -67,7 +67,7 @@ function QuickTest({ data, projectKey, onSeed, seeding, seedError, onAct, acting
     <Stack space="space.100">
       <Heading size="small">Try the whole loop here (about 4 minutes)</Heading>
       <Text>Each step ticks itself off when Still Done sees it happen. This page refreshes every few seconds, and every change also shows on the work items and in their comments.</Text>
-      {running && <SectionMessage appearance="information"><Text>{runningName} is running (started {ago(running.startedAt)}). While the database restarts, checks that need it wait instead of failing.</Text></SectionMessage>}
+      {running && <SectionMessage appearance="information"><Text>{runningName} is running (started {ago(running.startedAt)}).{running.action === 'upgrade-db' ? ' While the database restarts, checks that need it wait instead of failing.' : ''}</Text></SectionMessage>}
       {data.lastAction && !running && !data.lastAction.ok && <SectionMessage appearance="warning"><Text>{data.actions?.[data.lastAction.action] ?? data.lastAction.action} didn’t finish: {data.lastAction.message}</Text></SectionMessage>}
       {actError && <SectionMessage appearance="error"><Text>{actError}</Text></SectionMessage>}
       {data.pendingJiraUpdates > 0 && <Text>Sending {data.pendingJiraUpdates} update{data.pendingJiraUpdates === 1 ? '' : 's'} to Jira (status changes and comments land within about a minute).</Text>}
@@ -75,13 +75,21 @@ function QuickTest({ data, projectKey, onSeed, seeding, seedError, onAct, acting
       <Step n={1} title="Make a sample release" done={steps.created} next={nextStep === 'created'}>
         <Text>Creates an Epic and three tasks in {projectKey}, each with the checks its agent would draft, so you can break things straight away.</Text>
         {steps.created
-          ? <Inline space="space.100" alignBlock="center"><Text>Epic</Text><Key k={keys.epic} />{state(keys.epic)}<Text>· Postgres</Text><Key k={keys.db} />{state(keys.db)}<Text>· orders</Text><Key k={keys.orders} />{state(keys.orders)}<Text>· storefront</Text><Key k={keys.web} />{state(keys.web)}</Inline>
+          ? (
+            <Stack space="space.050">
+              {[['Epic', keys.epic], ['Postgres task', keys.db], ['Orders task', keys.orders], ['Storefront task', keys.web]].filter(([, k]) => k).map(([name, k]) => (
+                <Inline key={k} space="space.100" alignBlock="center"><Text>{name}</Text><Key k={k} />{state(k)}</Inline>
+              ))}
+            </Stack>
+          )
           : <Inline><LoadingButton appearance="primary" isLoading={seeding} onClick={onSeed}>Create sample release tree</LoadingButton></Inline>}
         {seedError && <SectionMessage appearance="error"><Text>{seedError}</Text></SectionMessage>}
       </Step>
 
       <Step n={2} title="Make it true" done={steps.madeTrue} next={nextStep === 'madeTrue'}>
-        <Text>The Postgres task is not true yet: the practice database runs Postgres 14. Upgrade it (about a minute). Still Done then moves <Key k={keys.db} /> to Done with receipts, and the Epic <Key k={keys.epic} /> closes once all three tasks hold{steps.epicClosed ? ' (it has)' : ''}.</Text>
+        {steps.madeTrue
+          ? <Text>The Postgres task <Key k={keys.db} /> holds, so Still Done moved it to Done with receipts{steps.epicClosed ? <>, and the Epic <Key k={keys.epic} /> closed once all three tasks held</> : <>. The Epic <Key k={keys.epic} /> closes once all three tasks hold</>}.</Text>
+          : <Text>The Postgres task is not true yet: the practice database starts on Postgres 14. Upgrade it (about a minute). Still Done then moves <Key k={keys.db} /> to Done with receipts, and the Epic <Key k={keys.epic} /> closes once all three tasks hold.</Text>}
         {button('upgrade-db', 'Upgrade the database to Postgres 16')}
       </Step>
 
