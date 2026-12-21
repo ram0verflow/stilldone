@@ -4,7 +4,7 @@ A Rovo agent for Jira (Atlassian Codegeist 2026). **Done should stay done.** Ass
 
 It is a team of agents, each its own assignee: **Still Done · SRE** (Postgres version, latency budgets, backups that restore), **Still Done · QA** (data that must not be lost, routes, page text) and **Still Done · PM** (parents: done only while every child holds), plus the generalist and **Ask Still Done** in Rovo chat. A **project page** lists every watched outcome in a project and can create a sample release to try it on. Its Rovo actions are also tools on **Atlassian's MCP server** (`rovo:mcp`), for Rovo Studio agents and MCP clients. Still Done is also its own **MCP server**: a coding agent such as Claude Code pairs with a one-time code entered in Jira (no keys), reads the evidence, repairs the practice sandbox and asks for a re-check; only Still Done's own checks close the work item.
 
-For judges: [JUDGES.md](JUDGES.md) has the install link, a 3-minute quick test and a full walkthrough.
+For judges: [JUDGES.md](JUDGES.md) has the install link, a quick test of about 7 minutes (about 4 to break and fix the sample release, about 3 to watch an agent draft its checks) and a full walkthrough.
 
 ```
 Jira ──A2A JSON-RPC (FIT-signed)──▶ service ──▶ agent ──▶ contracts (SQLite)
