@@ -15,7 +15,12 @@
 //   given up and logged, never silently dropped earlier.
 import { dbOf, tx, type Db } from '../db.js';
 
-export type OutboxKind = 'reopen' | 'close' | 'comment';
+/**
+ * 'mark' only records on the work item that its outcome doesn't hold yet (for
+ * the workflow validator), or with text 'clear' removes that record. Like a comment, it neither supersedes a pending
+ * move nor is superseded by one.
+ */
+export type OutboxKind = 'reopen' | 'close' | 'comment' | 'mark';
 
 export interface OutboxItem {
   id: number;
@@ -63,10 +68,10 @@ export class Outbox {
    */
   add(siteId: string, issueKey: string, kind: OutboxKind, text: string): void {
     tx(this.db, () => {
-      if (kind !== 'comment') {
+      if (kind !== 'comment' && kind !== 'mark') {
         this.db.prepare(`
           UPDATE outbox SET state = 'superseded'
-          WHERE site_id = ? AND issue_key = ? AND state = 'pending' AND kind != 'comment'
+          WHERE site_id = ? AND issue_key = ? AND state = 'pending' AND kind NOT IN ('comment', 'mark')
             AND moved IS NULL AND claimed_until < ?
         `).run(siteId, issueKey, this.now());
       }

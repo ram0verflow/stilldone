@@ -8,8 +8,10 @@ import { Outbox } from '../../src/jira/outbox.js';
 interface FakeIssue { status: string; category: string }
 
 /** A fake Jira: one work item per key, a workflow, and a call log. */
-function fakeJira(issues: Record<string, FakeIssue>, opts: { failComments?: number; transitions?: { id: string; name: string; to: string; category: string }[] } = {}) {
+function fakeJira(issues: Record<string, FakeIssue>, opts: { failComments?: number; failMarks?: boolean; transitions?: { id: string; name: string; to: string; category: string }[] } = {}) {
   const calls: string[] = [];
+  /** The still-done-outcome property per work item, as the workflow validator would read it. */
+  const marks: Record<string, (boolean | null)[]> = {};
   let failComments = opts.failComments ?? 0;
   const transitions = opts.transitions ?? [
     { id: '11', name: 'Start', to: 'In Progress', category: 'indeterminate' },
@@ -22,6 +24,15 @@ function fakeJira(issues: Record<string, FakeIssue>, opts: { failComments?: numb
     const method = init?.method ?? 'GET';
     const key = decodeURIComponent(url.pathname.split('/issue/')[1]!.split('/')[0]!);
     const issue = issues[key]!;
+    if (method === 'DELETE' && url.pathname.endsWith('/properties/still-done-outcome')) {
+      (marks[key] ??= []).push(null);
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'PUT' && url.pathname.endsWith('/properties/still-done-outcome')) {
+      if (opts.failMarks) return new Response('forbidden', { status: 403 });
+      (marks[key] ??= []).push((JSON.parse(String(init!.body)) as { holds: boolean }).holds);
+      return new Response(null, { status: 200 });
+    }
     if (method === 'GET' && url.pathname.endsWith('/transitions')) {
       return Response.json({ transitions: transitions.map((t) => ({ id: t.id, name: t.name, to: { name: t.to, statusCategory: { key: t.category } } })) });
     }
@@ -40,7 +51,7 @@ function fakeJira(issues: Record<string, FakeIssue>, opts: { failComments?: numb
     }
     return new Response(null, { status: 404 });
   };
-  return { calls, jira: new JiraClient({ cloudId: 's', token: 't', fetchFn }) };
+  return { calls, marks, jira: new JiraClient({ cloudId: 's', token: 't', fetchFn }) };
 }
 
 test('reopen and close move the work item once, then comment with what happened', async () => {
@@ -125,4 +136,52 @@ test('comments become paragraphs and a bullet list, without empty paragraphs', (
   const doc = adf('Still Done: it broke.\nOutcome: X\n\n- FAIL a\n- PASS b\n\nMoved K-1.') as { content: { type: string; content?: { type: string }[] }[] };
   assert.deepEqual(doc.content.map((n) => n.type), ['paragraph', 'paragraph', 'bulletList', 'paragraph']);
   assert.equal(doc.content[2]?.content?.length, 2);
+});
+
+test('the outcome mark is set before every move, so the validator allows our closes and refuses manual ones', async () => {
+  const issues = { 'OPS-20': { status: 'Done', category: 'done' } };
+  const { calls, marks, jira } = fakeJira(issues);
+  const o = new Outbox();
+  o.add('s', 'OPS-20', 'reopen', 'broke');
+  await drainOutbox(o, 's', jira);
+  assert.deepEqual(marks['OPS-20'], [false], 'a reopened work item is marked as not holding');
+  o.add('s', 'OPS-20', 'close', 'holds again');
+  await drainOutbox(o, 's', jira);
+  assert.deepEqual(marks['OPS-20'], [false, true], 'marked as holding before the close');
+  assert.deepEqual(calls, ['OPS-20 -> Reopened', 'OPS-20 comment', 'OPS-20 -> Done', 'OPS-20 comment']);
+});
+
+test('a mark item only marks: no move, no comment, and it never supersedes a pending move', async () => {
+  const issues = { 'OPS-21': { status: 'In Progress', category: 'indeterminate' } };
+  const { calls, marks, jira } = fakeJira(issues);
+  const o = new Outbox();
+  o.add('s', 'OPS-21', 'mark', '');
+  assert.equal(o.pending('s').length, 1);
+  await drainOutbox(o, 's', jira);
+  assert.deepEqual(marks['OPS-21'], [false]);
+  assert.deepEqual(calls, []);
+  o.add('s', 'OPS-21', 'close', 'holds');
+  o.add('s', 'OPS-21', 'mark', '');
+  assert.deepEqual(o.pending('s').map((i) => i.kind), ['close', 'mark'], 'the close survives a later mark');
+});
+
+test("a 'clear' mark removes the property, so a work item nobody watches can be closed by hand", async () => {
+  const issues = { 'OPS-23': { status: 'In Progress', category: 'indeterminate' } };
+  const { calls, marks, jira } = fakeJira(issues);
+  const o = new Outbox();
+  o.add('s', 'OPS-23', 'mark', '');
+  o.add('s', 'OPS-23', 'mark', 'clear');
+  for (let i = 0; i < 2; i++) await drainOutbox(o, 's', jira);
+  assert.deepEqual(marks['OPS-23'], [false, null]);
+  assert.deepEqual(calls, []);
+});
+
+test('a failed mark does not block the move: the work item is only less protected', async () => {
+  const issues = { 'OPS-22': { status: 'Done', category: 'done' } };
+  const { calls, jira } = fakeJira(issues, { failMarks: true });
+  const o = new Outbox();
+  o.add('s', 'OPS-22', 'reopen', 'broke');
+  const r = await drainOutbox(o, 's', jira);
+  assert.deepEqual(r, { sent: 1, failed: 0 });
+  assert.deepEqual(calls, ['OPS-22 -> Reopened', 'OPS-22 comment']);
 });

@@ -124,7 +124,11 @@ export class StillDoneAgent {
     if (!r || !this.mayAccess(r, caller)) return 'not_found';
     if (!TaskStore.isActive(r.task.status.state)) return 'not_cancelable';
     this.o.tasks.clearPending(r.task.id);
-    if (r.contractId) this.o.contracts.deactivate(r.contractId);
+    if (r.contractId) {
+      this.o.contracts.deactivate(r.contractId);
+      // Nothing watches it now, so the workflow validator must stop refusing Done.
+      if (r.issueKey) this.o.outbox.add(r.siteId, r.issueKey, 'mark', 'clear');
+    }
     return this.save(r.siteId, r.task, 'TASK_STATE_CANCELED', 'Canceled. Nothing is being tracked for this.', r.issueKey);
   }
 
@@ -148,6 +152,9 @@ export class StillDoneAgent {
           : 'Automatic repair is not set up, so a person needs to fix this. I will close it again as soon as the outcome holds.',
         ...sampleNote(c),
       ].join('\n'));
+    } else if (e.type === 'not_yet') {
+      // No comment: the agent's own reply already says it isn't true yet.
+      this.o.outbox.add(c.siteId, c.issueKey, 'mark', '');
     } else if (e.type === 'restored') {
       this.o.outbox.add(c.siteId, c.issueKey, 'close',
         [

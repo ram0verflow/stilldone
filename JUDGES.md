@@ -8,7 +8,7 @@ Every site gets its own small practice system, a Postgres database and a web app
 
 ## Before you start (read this first)
 
-- **You need a Jira Cloud site with Rovo turned on** (there's an **Ask Rovo** button at the top). Steps 1 to 4 below work without Rovo; only step 5, assigning work to an agent, needs it.
+- **Steps 1 to 4 work on any Jira Cloud site where you are an admin, with or without Rovo.** Only step 5, assigning work to an agent, needs Rovo (there's an **Ask Rovo** button at the top when it's on).
 - **The agents take about 5 minutes to appear** in the Assignee field after you install. Steps 1 to 4 take about that long, so do them first and the agents are ready when you get to step 5.
 - **Rovo's agent session sometimes needs a reload:** if **Open chat** is greyed out, or a session still says Working after a minute, reload the page. That's Jira, not Still Done.
 - Demo sites may show a "How we use Jira" welcome dialog, and a fresh site may ask "What kind of work do you do?" the first time you open a work item. Close or answer these and carry on.
@@ -27,7 +27,7 @@ The same break and fix buttons, and a dozen more (stop the app, freeze the datab
 
 ## What you need
 
-- A Jira Cloud site where you are an admin, **with Rovo turned on**. Still Done is a Rovo agent: without Rovo you can't assign work items to it. (Free developer sites don't include Rovo.)
+- A Jira Cloud site where you are an admin. The project page, the sample release tree, the panel and the sandbox work without Rovo. **To assign work items to the agents you need Rovo turned on**, since each agent is a Rovo agent. (Free developer sites don't include Rovo.)
 - A Jira project with at least one work item. Any software project template works.
 
 ## 1. Install (about 1 minute)
@@ -133,6 +133,16 @@ STILLDONE_URL=https://16-4-107-130.sslip.io RUNNER_DB_URL=postgres://readonly@db
 ```
 
 It prints a code; enter it in the same **Connect a coding agent** box. From then on new drafts on your site check your own database and app, read-only, and only the evidence leaves your network.
+
+## 13. Make Jira refuse Done while an outcome is failing (optional)
+
+Still Done reopens work after the fact. You can also stop anyone moving a work item to Done while its checks are failing:
+
+1. As a Jira admin, open the workflow of a project you're trying Still Done in (company-managed: **Settings → Issues → Workflows**; team-managed: **Project settings → Workflow**).
+2. Edit the transition into **Done**, add a validator (a rule in the new editor) and choose **Still Done outcome holds**. Save or publish the workflow.
+3. Break an outcome (step 3 of the quick test), then try to drag the reopened work item to **Done**. Jira refuses with "Still Done: this outcome doesn't hold right now". Fix it and Still Done closes the work item itself.
+
+Work items Still Done doesn't watch, and ones it has stopped watching, are not affected. Remove the validator before you uninstall Still Done: Jira treats a validator from an uninstalled app as failing.
 
 ## Good to know
 

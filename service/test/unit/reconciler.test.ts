@@ -73,18 +73,19 @@ test('a failure that clears on the confirming check never reopens anything', asy
   assert.deepEqual(types(events), ['became_true']);
 });
 
-test('a contract that was never true stays quiet until it becomes true', async () => {
+test('a contract that was never true says so once, then stays quiet until it becomes true', async () => {
   app.status.set('/health', 500);
   const { store, events, r, advance } = setup();
   store.save(contract());
   assert.equal((await r.check('c1'))?.state, 'not_yet');
+  assert.deepEqual(types(events), ['not_yet'], 'marks the work item for the workflow validator');
   advance(60);
   await r.check('c1');
-  assert.deepEqual(events, []);
+  assert.deepEqual(types(events), ['not_yet'], 'staying not true is not news');
   app.status.clear();
   advance(60);
   await r.check('c1');
-  assert.deepEqual(types(events), ['became_true']);
+  assert.deepEqual(types(events), ['not_yet', 'became_true']);
 });
 
 test('no sandbox or no Docker is inconclusive: nothing breaks, nothing reopens', async () => {

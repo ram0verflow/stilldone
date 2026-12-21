@@ -120,6 +120,35 @@ export class JiraClient {
     return { name: s?.name ?? 'unknown', category: s?.statusCategory?.key ?? 'unknown' };
   }
 
+  /**
+   * Records on the work item whether its outcome holds, as the entity property
+   * the Still Done workflow validator reads. A validator on a Done transition
+   * then refuses Done while a check is failing. Never throws: a work item with a
+   * stale or missing property is only less protected, and if the validator
+   * refuses one of our own closes because of it, the outbox retries.
+   */
+  async markOutcome(issueKey: string, holds: boolean): Promise<boolean> {
+    try {
+      await this.call('PUT', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/properties/${OUTCOME_PROPERTY}`, { holds, at: new Date().toISOString() });
+      return true;
+    } catch (e) {
+      console.error(`could not mark ${issueKey} holds=${holds}: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Removes the mark, for a work item Still Done no longer watches. Never throws. */
+  async clearOutcome(issueKey: string): Promise<boolean> {
+    try {
+      await this.call('DELETE', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/properties/${OUTCOME_PROPERTY}`);
+      return true;
+    } catch (e) {
+      if (/HTTP 404\b/.test((e as Error).message)) return true;
+      console.error(`could not clear the mark on ${issueKey}: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
   private async transitions(issueKey: string): Promise<Transition[]> {
     const r = (await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`)) as { transitions?: Transition[] };
     return r?.transitions ?? [];
@@ -161,6 +190,9 @@ export class JiraClient {
   }
 }
 
+/** The issue property the workflow validator in forge/manifest.yml reads. Keep the two in step. */
+export const OUTCOME_PROPERTY = 'still-done-outcome';
+
 /** Only a work item key ever goes into JQL. */
 export const PROJECT_KEY = /^[A-Z][A-Z0-9_]{0,9}$/;
 
@@ -189,8 +221,21 @@ export function adf(text: string): unknown {
   return { type: 'doc', version: 1, content };
 }
 
-/** Sends one claimed item: move the work item (once), then comment with what happened. */
+/**
+ * Sends one claimed item: mark whether the outcome holds, move the work item
+ * (once), then comment with what happened. A 'mark' item only sets the mark
+ * to "doesn't hold", or removes it when its text is 'clear'.
+ */
 async function send(outbox: Outbox, item: OutboxItem, jira: JiraClient): Promise<void> {
+  if (item.kind === 'mark') {
+    if (item.text === 'clear') await jira.clearOutcome(item.issueKey);
+    else await jira.markOutcome(item.issueKey, false);
+    outbox.done(item.id);
+    return;
+  }
+  // Mark before moving: a close must pass the validator, and a reopened work
+  // item must not be moved back to Done by hand while the outcome is broken.
+  if (item.moved === undefined && item.kind !== 'comment') await jira.markOutcome(item.issueKey, item.kind === 'close');
   let moved = item.moved;
   if (moved === undefined && item.kind !== 'comment') {
     moved = item.kind === 'reopen' ? await jira.reopen(item.issueKey) : await jira.close(item.issueKey);

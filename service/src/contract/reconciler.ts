@@ -10,11 +10,14 @@ import type { Contract, Evidence, Verdict } from './types.js';
  * - became_true: a contract that had never held now holds (close the work item)
  * - broke: a holding contract stopped being true, confirmed twice (reopen it)
  * - restored: a broken contract holds again (close it)
+ * - not_yet: a new contract's first conclusive check failed (mark the work
+ *   item so the workflow validator refuses Done until it holds)
  */
 export type ReconcileEvent =
   | { type: 'became_true'; contract: Contract; verdict: Verdict }
   | { type: 'broke'; contract: Contract; verdict: Verdict; failing: string[] }
-  | { type: 'restored'; contract: Contract; verdict: Verdict; brokenForSec: number };
+  | { type: 'restored'; contract: Contract; verdict: Verdict; brokenForSec: number }
+  | { type: 'not_yet'; contract: Contract; verdict: Verdict };
 
 export interface ReconcilerOptions {
   store: ContractStore;
@@ -162,6 +165,8 @@ function transition(prev: ContractStatus, next: ContractStatus, v: Verdict, cont
   }
   switch (prev.state) {
     case 'unverified':
+      next.state = 'not_yet';
+      return { type: 'not_yet', contract, verdict: v };
     case 'not_yet':
       next.state = 'not_yet';
       return undefined;

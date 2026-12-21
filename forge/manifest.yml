@@ -85,6 +85,20 @@ modules:
       resolver:
         endpoint: project-endpoint
 
+  # Optional, added by a Jira admin to a Done transition: refuses Done while a
+  # work item's Still Done checks are failing. The service keeps the issue
+  # property still-done-outcome in step (service/src/jira/client.ts,
+  # OUTCOME_PROPERTY): holds=false when an outcome is not true yet or breaks,
+  # holds=true just before Still Done closes. Work items it doesn't watch pass.
+  jira:workflowValidator:
+    - key: still-done-outcome-holds
+      name: Still Done outcome holds
+      description: Refuses the transition while Still Done's checks for the work item are failing. Work items Still Done doesn't watch are not affected.
+      expression: "issue.properties['still-done-outcome'] == null || issue.properties['still-done-outcome'].holds != false"
+      errorMessage: "Still Done: this outcome doesn't hold right now, so it can't be Done yet. Open the Still Done panel to see what each check saw. Still Done closes it on its own once the checks pass."
+      evaluationContext: app
+      projectTypes: ['company-managed', 'team-managed']
+
   # "Ask Still Done": a native Rovo agent. Rovo's model reads what the person
   # says; every answer comes from these actions, which use only the check
   # catalogue, the site's sandbox and stored contracts. Approval still happens
