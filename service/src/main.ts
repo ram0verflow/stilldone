@@ -26,6 +26,7 @@ import { createServer } from './server.js';
 import { McpBridge } from './mcp/bridge.js';
 import { RunnerHub } from './runner/hub.js';
 import { InstallationStore, sandboxUsage } from './tenants.js';
+import { Maintenance } from './sandbox/maintenance.js';
 
 const appId = process.env.FORGE_APP_ID;
 if (!appId) throw new Error('FORGE_APP_ID is required');
@@ -63,13 +64,15 @@ const jiraFor = (siteId: string) => (token: string) => new JiraClient({ cloudId:
  * contract of Jira checks alone needs no sandbox.
  */
 const runners = new RunnerHub();
+/** The Postgres upgrade restarts the database: its checks wait instead of failing. */
+const maintenance = new Maintenance();
 
 const targetsFor = async (siteId: string): Promise<TargetResolver> => {
   let sandbox: TargetResolver | undefined;
   let why: unknown;
   try { sandbox = await sandboxes.targets(siteId); } catch (e) { why = e; }
   const missing = (): never => { throw why instanceof TargetUnavailable ? why : new TargetUnavailable(String(why)); };
-  return {
+  return maintenance.guard(siteId, {
     httpBase: (t) => (sandbox ? sandbox.httpBase(t) : missing()),
     pgConfig: (t) => (sandbox ? sandbox.pgConfig(t) : missing()),
     container: (t) => (sandbox ? sandbox.container(t) : missing()),
@@ -79,7 +82,7 @@ const targetsFor = async (siteId: string): Promise<TargetResolver> => {
       return c ? contracts.status(c.id)?.state : undefined;
     },
     remote: (check) => runners.run(siteId, check),
-  };
+  });
 };
 
 let agent: StillDoneAgent | undefined;
@@ -137,9 +140,12 @@ const sandboxApi = {
   consoleEnabled: sandboxes.consoleEnabled,
   act: async (cloudId: string, action: string) => {
     await sandboxes.ensure(cloudId);
-    const done = await sandboxes.act(cloudId, action as ActionName);
-    recheck(cloudId);
-    return done;
+    try {
+      return await maintenance.around(cloudId, action, () => sandboxes.act(cloudId, action as ActionName));
+    } finally {
+      // Look at once, also after a failed action: the judge is watching for the result.
+      recheck(cloudId);
+    }
   },
   console: async (cloudId: string, kind: 'sql' | 'shell', input: string, service: 'db' | 'app') => {
     await sandboxes.ensure(cloudId);

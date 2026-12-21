@@ -5,8 +5,13 @@ import React, { useEffect, useState } from 'react';
 import ForgeReconciler, { Box, Button, CodeBlock, Heading, Inline, LoadingButton, Lozenge, SectionMessage, Spinner, Stack, Strong, Text, TextArea, Textfield } from '@forge/react';
 import { invokeRemote } from '@forge/bridge';
 
+/** What to say when the service itself didn't answer, instead of a bare HTTP code. */
+const DOWN = 'Still Done’s service didn’t answer just now. It restarts by itself within seconds, so try again in a moment.';
+
 const call = async (path, body = {}) => {
-  const res = await invokeRemote({ path, method: 'POST', body });
+  let res;
+  try { res = await invokeRemote({ path, method: 'POST', body }); } catch { throw new Error(DOWN); }
+  if (res.status >= 500) throw new Error(DOWN);
   if (res.status >= 400) throw new Error(res.body?.error ?? `HTTP ${res.status}`);
   return res.body;
 };

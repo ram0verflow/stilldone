@@ -102,6 +102,12 @@ export class ContractStore {
     return rows.map((r) => JSON.parse(r.body) as Contract);
   }
 
+  /** Every contract a site ever had, superseded ones too, oldest first. */
+  everBySite(siteId: string): { contract: Contract; active: boolean }[] {
+    const rows = this.db.prepare('SELECT body, active FROM contracts WHERE site_id = ? ORDER BY rowid').all(siteId) as { body: string; active: number }[];
+    return rows.map((r) => ({ contract: JSON.parse(r.body) as Contract, active: r.active === 1 }));
+  }
+
   /** The active contracts for one work item (at most one after supersede()). */
   forIssue(siteId: string, issueKey: string): Contract[] {
     const rows = this.db.prepare('SELECT body FROM contracts WHERE site_id = ? AND issue_key = ? AND active = 1')

@@ -273,6 +273,16 @@ test('the project page and the issue panel each reach only their own routes', as
   assert.equal((await post('/panel/issue', project)).status, 403, 'the project page may not reach panel routes');
   assert.equal((await post('/a2a/json-rpc', project)).status, 403, 'nor the agent');
   assert.equal((await post('/project/overview', fit())).status, 403, 'backend modules may not call it either');
+  assert.equal((await post('/project/act', panelFit())).status, 403, 'the panel may not use the project page\'s actions');
+});
+
+test('the project page runs only the quick test\'s actions, and shows its progress', async () => {
+  const project = fit({ module: 'still-done-project', moduleType: 'jira:projectPage' });
+  const act = (action: string) => fetch(`${base}/project/act`, { method: 'POST', headers: { authorization: project }, body: JSON.stringify({ action }) });
+  assert.equal((await act('stop-app')).status, 400, 'listed for the panel, not for the project page');
+  assert.equal((await act('rm -rf /')).status, 400);
+  assert.equal((await act('__proto__')).status, 400);
+  assert.ok(!acted.some(([, a]) => a === 'rm -rf /'));
 });
 
 test('the panel sees the work item it is shown on, on its own site, and runs only listed actions', async () => {

@@ -6,17 +6,24 @@ Still Done is a small team of agents, each its own assignee in Jira: **Still Don
 
 Every site gets its own small practice system, a Postgres database and a web app, so you can break things and watch Jira react. Nothing needs to be installed on your computer.
 
-## Quick test (about 7 minutes after install, plus about 3 to watch an agent draft)
+## Before you start (read this first)
 
-Demo sites may first show a "How we use Jira" welcome dialog, and a fresh site may ask "What kind of work do you do?" the first time you open a work item; close or answer these and carry on.
+- **You need a Jira Cloud site with Rovo turned on** (there's an **Ask Rovo** button at the top). Steps 1 to 4 below work without Rovo; only step 5, assigning work to an agent, needs it.
+- **The agents take about 5 minutes to appear** in the Assignee field after you install. Steps 1 to 4 take about that long, so do them first and the agents are ready when you get to step 5.
+- **Rovo's agent session sometimes needs a reload:** if **Open chat** is greyed out, or a session still says Working after a minute, reload the page. That's Jira, not Still Done.
+- Demo sites may show a "How we use Jira" welcome dialog, and a fresh site may ask "What kind of work do you do?" the first time you open a work item. Close or answer these and carry on.
 
-1. **Make a sample release.** In any software project, open the **Still Done** tab. If the project's tabs don't show it, look under **More**; in a new project, click **+** at the end of the tabs, choose **Still Done** under **Apps** and click **Add to navigation**. Then click **Create sample release tree**. It creates an Epic and three tasks, and sets up on each the checks its agent would draft (labelled as set up by the sample), so you can break things straight away. Within about 20 seconds the page lists all four with who watches them: the orders and storefront tasks hold, so Still Done closes them with receipts; the Postgres task and the Epic are **not true yet**. If they aren't listed yet, click **Refresh**.
-2. **Make it true.** Open the Postgres task's **Still Done** panel (apps icon next to the title), and under **Practice sandbox** (click **Show** if it's collapsed) click **Upgrade the database to Postgres 16**. This takes a minute or two, and for about 30 seconds while it runs a check may show every check failing; that's expected. Then the task moves to **Done** with a comment listing what each check saw, and with all three tasks holding, the Epic closes within about a minute.
-3. **Break it.** In the panel, click **Delete the 100 newest orders**. Within a minute QA reopens the orders task ("saw 400, expected ≥ 500") and the Epic reopens behind it, both with a comment saying what stopped being true.
+## Quick test (about 4 minutes on one page, plus about 3 to watch an agent draft)
+
+Everything in steps 1 to 4 happens on Still Done's project page, which refreshes by itself and ticks off each step when Still Done sees it happen. Every change also lands on the work items, with a comment.
+
+1. **Open the page and make a sample release.** In any software project, open the **Still Done** tab. If the project's tabs don't show it, look under **More**; in a new project, click **+** at the end of the tabs, choose **Still Done** under **Apps** and click **Add to navigation**. Click **Create sample release tree**. It creates an Epic and three tasks, each with the checks its agent would draft (labelled as set up by the sample). Within about 20 seconds the orders and storefront tasks hold, so Still Done closes them with receipts; the Postgres task and the Epic are **not true yet**.
+2. **Make it true.** Click **Upgrade the database to Postgres 16** (about a minute). While the database restarts, checks that need it wait instead of failing. Then the Postgres task moves to **Done** with a comment listing what each check saw, and with all three tasks holding, the Epic closes.
+3. **Break it.** Click **Delete the 100 newest orders**. Within a minute QA reopens the orders task ("saw 400, expected ≥ 500") and the Epic reopens behind it, both with a comment saying what stopped being true.
 4. **Fix it.** Click **Restore missing orders from the latest backup**. Within a minute Still Done closes the orders task and the Epic again, with a comment saying how long the outcome was broken.
-5. **Watch an agent draft its own checks.** First check that **Still Done · SRE** is listed in a work item's **Assignee** field: the agents can take about 5 minutes to appear after install, and need Rovo (see **Good to know**). **Ask Still Done** is listed there too; don't assign it, it's the chat agent. Assign the storefront task to **Still Done · SRE**. In its agent session it drafts the checks (the storefront within 1500 ms, the health endpoint within 500 ms); if the session's **Open chat** button is greyed out, or it still says Working after a minute, reload the page, then open the session. Reply **`approve`**: its checks replace the sample's, and it confirms they hold.
+5. **Watch an agent draft its own checks.** Open the storefront task (the page links it) and set its **Assignee** to **Still Done · SRE**. Don't pick **Ask Still Done**; it's the chat agent. In its agent session it drafts the checks (the storefront within 1500 ms, the health endpoint within 500 ms). Reply **`approve`**: its checks replace the sample's, it confirms they hold, and step 5 ticks off on the project page.
 
-Optional: in Rovo chat, ask **Ask Still Done** "What is broken right now?" after step 3, or connect a coding agent (below) and let it do step 4. The numbered sections below walk through everything from scratch, with your own work items.
+The same break and fix buttons, and a dozen more (stop the app, freeze the database, delete the latest backup), are in each work item's **Still Done** panel (apps icon next to the title) under **Practice sandbox**. Optional: in Rovo chat, ask **Ask Still Done** "What is broken right now?" after step 3, or connect a coding agent (below) and let it do step 4. The numbered sections below walk through everything from scratch, with your own work items.
 
 ## What you need
 

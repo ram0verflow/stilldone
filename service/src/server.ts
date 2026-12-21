@@ -5,7 +5,7 @@ import type { Role } from './agent/roles.js';
 import type { McpBridge } from './mcp/bridge.js';
 import type { RunnerHub } from './runner/hub.js';
 import { timelineOf } from './contract/timeline.js';
-import { overview, ProjectNotVisible, seedSample, type ProjectJira, type SampleItem } from './project.js';
+import { overview, ProjectNotVisible, quickTest, seedSample, type ProjectJira, type SampleItem } from './project.js';
 import type { TaskStore } from './a2a/tasks.js';
 import { FitError, cloudIdOf, type FitClaims } from './auth/fit.js';
 import type { ContractStore } from './contract/store.js';
@@ -24,6 +24,8 @@ export const PANEL_MODULE_KEY = 'still-done-panel';
 export const PROJECT_MODULE_KEY = 'still-done-project';
 /** UI modules run in the user's browser: each may reach only its own routes. */
 const UI_ROUTES: Record<string, string> = { '/panel/': PANEL_MODULE_KEY, '/project/': PROJECT_MODULE_KEY };
+/** The sandbox actions the project page's quick test offers: make it true, break it, fix it. */
+export const QUICK_TEST_ACTIONS = ['upgrade-db', 'delete-orders', 'restore-orders'] as const;
 
 export interface SandboxApi {
   actions: Record<string, string>;
@@ -345,10 +347,12 @@ export function createServer(d: ServerDeps): http.Server {
         return r.ok ? send(res, 200, { ok: true, codingAgents: d.mcp.pairedOn(cloudId) }) : send(res, 400, { error: r.error });
       }
 
-      if (path === '/panel/act') {
+      if (path === '/panel/act' || path === '/project/act') {
         const { cloudId } = await authed(req, path);
         const { action } = await readJson<{ action?: string }>(req);
         if (!d.sandbox || typeof action !== 'string' || !Object.hasOwn(d.sandbox.actions, action)) return send(res, 400, { error: 'unknown action' });
+        // The project page offers only the quick test's three steps; the panel has the rest.
+        if (path === '/project/act' && !(QUICK_TEST_ACTIONS as readonly string[]).includes(action)) return send(res, 400, { error: 'unknown action' });
         const busy = running.get(cloudId);
         if (busy) return send(res, 409, { error: `"${d.sandbox.actions[busy.action] ?? busy.action}" is still running` });
         running.set(cloudId, { action, startedAt: clock().toISOString() });
@@ -401,7 +405,15 @@ export function createServer(d: ServerDeps): http.Server {
             const isWatched = (k: string) => d.contracts.forIssue(cloudId, k).some((c) => d.contracts.isActive(c.id));
             return send(res, 200, await seedSample(projectKey, jira, { watch, isWatched, ...(d.seedWaitMs !== undefined ? { waitMs: d.seedWaitMs } : {}) }));
           }
-          return send(res, 200, { ...(await overview(d.contracts, cloudId, projectKey, jira)), codingAgents: d.mcp?.pairedOn(cloudId) ?? 0 });
+          const page = await overview(d.contracts, cloudId, projectKey, jira);
+          return send(res, 200, {
+            ...page, codingAgents: d.mcp?.pairedOn(cloudId) ?? 0,
+            // The quick test runs on this page: its progress, the sandbox action under way, and Jira updates still queued.
+            quickTest: quickTest(d.contracts, cloudId, projectKey),
+            actions: Object.fromEntries(QUICK_TEST_ACTIONS.filter((a) => d.sandbox && Object.hasOwn(d.sandbox.actions, a)).map((a) => [a, d.sandbox!.actions[a]])),
+            running: running.get(cloudId) ?? null, lastAction: lastAction.get(cloudId) ?? null,
+            pendingJiraUpdates: d.outbox.pending(cloudId).filter((o) => o.issueKey.startsWith(`${projectKey}-`)).length,
+          });
         } catch (e) {
           if (e instanceof ProjectNotVisible) return send(res, 403, { error: e.message });
           throw e;

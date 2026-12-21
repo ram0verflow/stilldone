@@ -133,3 +133,59 @@ function nextSteps(keys: string[], watching: boolean): string[] {
     'Then break something from the Practice sandbox in any task’s Still Done panel and watch the tickets reopen.',
   ].filter((x): x is string => !!x);
 }
+
+/** The quick test on the project page, step by step, read from the sample tree's own history. */
+export interface QuickTest {
+  keys: { epic?: string; db?: string; orders?: string; web?: string };
+  /** Each step is done once the history shows it happened, so a reload doesn't forget. */
+  steps: { created: boolean; madeTrue: boolean; epicClosed: boolean; broke: boolean; fixed: boolean; agentDrafted: boolean };
+  /** The state of each sample item's active contract. */
+  states: Record<string, string>;
+}
+
+/**
+ * Where a judge is in the quick test: which sample items exist in this
+ * project and which steps the evidence shows. Only the sample tree's
+ * contracts count, so other work in the project can't tick a step.
+ */
+export function quickTest(contracts: ContractStore, siteId: string, projectKey: string): QuickTest {
+  const all = contracts.everBySite(siteId).filter((x) => x.contract.issueKey.startsWith(`${projectKey}-`));
+  const sample = all.filter((x) => x.contract.sample);
+  const has = (pred: (id: string) => boolean) => sample.filter((x) => x.contract.checks.some((c) => pred(c.id)));
+  // The newest sample tree wins if a project has had more than one.
+  const keyOf = (xs: typeof sample) => xs.at(-1)?.contract.issueKey;
+  const keys = {
+    epic: keyOf(has((id) => id === 'jira-children-done')),
+    db: keyOf(has((id) => id === 'pg-version')),
+    orders: keyOf(has((id) => id.startsWith('rows-'))),
+    web: keyOf(has((id) => id.startsWith('url-'))),
+  };
+  const on = (key?: string) => (key ? all.filter((x) => x.contract.issueKey === key) : []);
+  /** Oldest first: held, failed, or unknown stretches across every contract the item had. */
+  const runs = (key?: string) => on(key).flatMap((x) => contracts.history(x.contract.id, 200).map((h) => ({
+    at: h.firstAt ?? h.at, state: h.inconclusive ? 'unknown' : h.holds ? 'held' : 'failed',
+  }))).sort((a, b) => a.at.localeCompare(b.at));
+  const held = (key?: string) => runs(key).some((r) => r.state === 'held');
+  const orders = runs(keys.orders);
+  const firstHeld = orders.findIndex((r) => r.state === 'held');
+  const brokeAt = firstHeld < 0 ? -1 : orders.findIndex((r, i) => i > firstHeld && r.state === 'failed');
+  const fixed = brokeAt >= 0 && orders.some((r, i) => i > brokeAt && r.state === 'held');
+  const states: Record<string, string> = {};
+  for (const k of Object.values(keys)) {
+    const active = on(k).find((x) => x.active);
+    if (k && active) states[k] = contracts.status(active.contract.id)?.state ?? 'unverified';
+  }
+  const web = on(keys.web);
+  return {
+    keys,
+    steps: {
+      created: sample.length > 0,
+      madeTrue: held(keys.db),
+      epicClosed: held(keys.epic),
+      broke: brokeAt >= 0,
+      fixed,
+      agentDrafted: web.some((x) => x.active && !x.contract.sample && x.contract.role === 'sre'),
+    },
+    states,
+  };
+}

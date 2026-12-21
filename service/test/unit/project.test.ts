@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { ContractStore } from '../../src/contract/store.js';
 import type { Contract } from '../../src/contract/types.js';
 import { openDb } from '../../src/db.js';
-import { overview, ProjectNotVisible, seedSample, SAMPLE_LABEL, type ProjectJira, type SampleItem } from '../../src/project.js';
+import { overview, ProjectNotVisible, quickTest, seedSample, SAMPLE_LABEL, type ProjectJira, type SampleItem } from '../../src/project.js';
 
 function fakeJira(o: { hidden?: string[]; project?: boolean; types?: { id: string; name: string; subtask: boolean; level?: number }[] } = {}) {
   const made: { summary: string; parentKey?: string; labels?: string[]; typeId: string }[] = [];
@@ -91,4 +91,46 @@ test('the answer does not wait for slow checks, and a failing watch still return
   assert.equal(slow.created, true);
   const failing = await seedSample('K', fakeJira().jira, { watch: async () => { throw new Error('sandbox down'); } });
   assert.equal(failing.keys.length, 4);
+});
+
+test('the quick test ticks each step from the sample tree\'s own history', async () => {
+  const store = new ContractStore(openDb());
+  const at = (min: number) => new Date(Date.parse('2026-12-21T10:00:00Z') + min * 60_000).toISOString();
+  const verdict = (id: string, min: number, holds: boolean, inconclusive = false) => store.recordVerdict({
+    contractId: id, holds, ...(inconclusive ? { inconclusive } : {}), at: at(min),
+    evidence: [{ checkId: 'x', ok: holds, observed: '', expected: '', at: at(min), ms: 1 }],
+  });
+  const sql = (id: string) => ({ id, title: id, kind: 'sql' as const, target: 'db', query: 'select 1', expect: { op: 'gte' as const, value: 1 } });
+  store.save(contract('epic', 'K-100', { sample: true, role: 'pm', checks: [{ id: 'jira-children-done', title: 'children', kind: 'jira', probe: 'children-done', issueKey: 'K-100' }] }));
+  store.save(contract('db', 'K-101', { sample: true, role: 'sre', checks: [sql('pg-version')] }));
+  store.save(contract('orders', 'K-102', { sample: true, role: 'qa', checks: [sql('rows-orders')] }));
+  store.save(contract('web', 'K-103', { sample: true, role: 'sre', checks: [{ id: 'url-www-atlassian-com', title: 'web', kind: 'url', url: 'https://www.atlassian.com/' }] as Contract['checks'] }));
+  store.save(contract('elsewhere', 'K-1'));
+
+  let q = quickTest(store, 'site-1', 'K');
+  assert.deepEqual(q.keys, { epic: 'K-100', db: 'K-101', orders: 'K-102', web: 'K-103' });
+  assert.deepEqual(q.steps, { created: true, madeTrue: false, epicClosed: false, broke: false, fixed: false, agentDrafted: false });
+  assert.deepEqual(quickTest(store, 'site-1', 'OTHER').steps.created, false);
+
+  verdict('db', 0, false); verdict('orders', 0, true);
+  verdict('orders', 1, false, true); // the upgrade: couldn't check, not a break
+  verdict('db', 2, true); verdict('orders', 2, true); verdict('epic', 2, true);
+  q = quickTest(store, 'site-1', 'K');
+  assert.equal(q.steps.madeTrue, true);
+  assert.equal(q.steps.epicClosed, true);
+  assert.equal(q.steps.broke, false, 'an inconclusive stretch is not a break');
+
+  verdict('orders', 3, false);
+  q = quickTest(store, 'site-1', 'K');
+  assert.equal(q.steps.broke, true);
+  assert.equal(q.steps.fixed, false);
+  verdict('orders', 4, true);
+  assert.equal(quickTest(store, 'site-1', 'K').steps.fixed, true);
+
+  // An agent's approved checks replace the sample's on the storefront task.
+  const mine = contract('web-2', 'K-103', { role: 'sre' });
+  store.save(mine); store.supersede(mine);
+  q = quickTest(store, 'site-1', 'K');
+  assert.equal(q.steps.agentDrafted, true);
+  assert.equal(q.keys.web, 'K-103');
 });
