@@ -125,13 +125,14 @@ test('when nothing can be checked, it asks instead of guessing; "sign off" makes
   assert.match(item!.text, /sign-off expired/);
 });
 
-test('not true yet stays quiet, then closes the work item; a later break reopens it', async () => {
+test('not true yet only marks the work item for the validator, then closes it; a later break reopens it', async () => {
   app.status.set('/health', 503);
   const s = setup();
   const d = await drafted(s, 'OPS-4', 'Checkout API health endpoint answers');
   const done = await say(s, d.contextId, 'approve');
   assert.match(text(done), /Not true yet/);
-  assert.equal(s.outbox.pending(SITE.siteId).length, 0);
+  assert.deepEqual(s.outbox.pending(SITE.siteId).map((i) => [i.kind, i.text]), [['mark', '']], 'no comment, no move: only the outcome mark');
+  s.outbox.claim(SITE.siteId).forEach((i) => s.outbox.done(i.id));
   const [c] = s.contracts.bySite(SITE.siteId);
   app.status.clear();
   await s.reconciler.check(c!.id);
